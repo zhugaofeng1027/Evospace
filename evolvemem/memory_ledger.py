@@ -652,7 +652,11 @@ class MemoryLedger:
             max_event_sequence + 1,
         )
         self.checkpoint = ResumeCheckpoint(round_id, snapshot, engine_state)
-        self._persist_run_manifest(status="INCOMPLETE" if self.incomplete else "RUNNING")
+        # Historical failures remain in the manifest for audit, but a new
+        # resume attempt starts from a fully validated checkpoint. Only a
+        # failure in this attempt should keep the final run status incomplete.
+        self.incomplete = False
+        self._persist_run_manifest(status="RUNNING")
 
     @classmethod
     def validate_round(cls, round_dir: str | os.PathLike[str]) -> dict:

@@ -10,14 +10,16 @@ from statistics import mean, median
 
 @dataclass(frozen=True)
 class StructureConfig:
-    min_queries_per_child: int = 8
-    min_action_support: int = 6
+    min_queries_per_child: int = 50
+    min_action_support: int = 20
     min_mae_improvement: float = 0.005
     min_effect_gap: float = 0.03
     bootstrap_rounds: int = 50
     min_stability: float = 0.8
     merge_effect_tolerance: float = 0.01
     random_seed: int = 0
+    max_clusters: int = 4
+    split_cooldown_rounds: int = 2
 
 
 @dataclass(frozen=True)
@@ -46,12 +48,15 @@ class ClusterStructureLearner:
         *,
         profiles: Mapping[str, Mapping[str, Sequence[float]]],
         assignments: Mapping[str, str],
+        allow_splits: bool = True,
     ) -> StructureResult:
         current = {str(query_id): str(cluster_id) for query_id, cluster_id in assignments.items()}
         audit: list[dict] = []
         changed = False
 
         for cluster_id in sorted(set(current.values())):
+            if not allow_splits or len(set(current.values())) >= self.config.max_clusters:
+                break
             members = sorted(query_id for query_id, assigned in current.items() if assigned == cluster_id)
             proposal = self._best_split(cluster_id, members, profiles)
             if proposal is None:
@@ -69,7 +74,46 @@ class ClusterStructureLearner:
             current = merged
             audit.extend(merge_audit)
             changed = True
+        capped, cap_audit = self._merge_to_cap(profiles, current)
+        if cap_audit:
+            current = capped
+            audit.extend(cap_audit)
+            changed = True
         return StructureResult(assignments=current, changed=changed, audit=audit)
+
+    def _merge_to_cap(
+        self,
+        profiles: Mapping[str, Mapping[str, Sequence[float]]],
+        assignments: dict[str, str],
+    ) -> tuple[dict[str, str], list[dict]]:
+        current = dict(assignments)
+        audit: list[dict] = []
+        while len(set(current.values())) > self.config.max_clusters:
+            clusters = sorted(set(current.values()))
+            sizes = {
+                cluster_id: sum(value == cluster_id for value in current.values())
+                for cluster_id in clusters
+            }
+            pairs = []
+            for index, left in enumerate(clusters):
+                for right in clusters[index + 1:]:
+                    distances = self._cluster_effect_distances(
+                        profiles, current, left, right,
+                    )
+                    distance = max(distances.values()) if distances else float("inf")
+                    pairs.append((distance, sizes[left] + sizes[right], left, right))
+            _, _, left, right = min(pairs)
+            target = min(left, right)
+            for query_id, cluster_id in list(current.items()):
+                if cluster_id in {left, right}:
+                    current[query_id] = target
+            audit.append({
+                "decision": "merge_cap",
+                "clusters": [left, right],
+                "result": target,
+                "max_clusters": self.config.max_clusters,
+            })
+        return current, audit
 
     def _best_split(
         self,
@@ -94,9 +138,16 @@ class ClusterStructureLearner:
                 (left if len(left) <= len(right) else right).append(query_id)
             if min(len(left), len(right)) < self.config.min_queries_per_child:
                 continue
+            left_effects = [
+                means[q][action_id] for q in left if action_id in means[q]
+            ]
+            right_effects = [
+                means[q][action_id] for q in right if action_id in means[q]
+            ]
+            if not left_effects or not right_effects:
+                continue
             effect_gap = abs(
-                mean(means[q][action_id] for q in left if action_id in means[q])
-                - mean(means[q][action_id] for q in right if action_id in means[q])
+                mean(left_effects) - mean(right_effects)
             )
             if effect_gap < self.config.min_effect_gap:
                 continue

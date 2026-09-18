@@ -107,7 +107,7 @@ def _load_samples(args) -> tuple[list[BenchmarkSample], object]:
             stratify=args.stratify,
         )
     elif args.benchmark == "membench":
-        adapter = MemBenchAdapter()
+        adapter = MemBenchAdapter(category_hints=args.membench_category_hints)
         path = args.data or "data/membench/repo/MemData"
         samples = adapter.load(
             path,
@@ -157,6 +157,10 @@ def main():
     p.add_argument("--static", action="store_true",
                    help="skip evolution loop — just evaluate with the initial config once")
     p.add_argument("--max-rounds", type=int, default=5)
+    p.add_argument(
+        "--max-consec-noaccept", type=int, default=5,
+        help="stop after this many consecutive rejected rounds",
+    )
     p.add_argument("--maturation-round", type=int, default=None,
                    help="Round at which evolution matures to full configuration "
                         "(default: 5 for LoCoMo)")
@@ -171,17 +175,31 @@ def main():
                         "extraction uses whatever produced the --cache file")
     p.add_argument("--verbose", action="store_true")
     p.add_argument("--api-concurrency", type=int, default=1)
+    p.add_argument("--llm-temperature", type=float, default=None,
+                   help="force answer-generation temperature for noise-controlled evaluation")
+    p.add_argument("--llm-seed", type=int, default=None,
+                   help="request provider-side deterministic sampling when supported")
+    p.add_argument("--reasoning-effort", default=None,
+                   choices=("none", "minimal", "low", "medium", "high", "xhigh", "max"),
+                   help="set reasoning effort explicitly when supported")
+    p.add_argument("--cache-bypass", action="store_true",
+                   help="disable explicit provider prompt-cache preparation")
     p.add_argument("--output-root", default=None)
     p.add_argument("--resume", action="store_true", help="resume an existing run from its Stage-0 checkpoint")
     p.add_argument("--allow-max-rounds-extension", action="store_true", help="when resuming, extend the checkpoint horizon")
     p.add_argument("--key-file", default="openai_key.yaml")
     p.add_argument("--cluster-self-evolution", action="store_true")
+    p.add_argument("--cluster-freeze-global-config", action="store_true",
+                   help="keep the supplied global config fixed; cluster may only route candidate actions")
+    p.add_argument("--freeze-memories", action="store_true",
+                   help="disable memory extraction and targeted memory additions")
     p.add_argument("--cluster-structure-interval", type=int, default=50)
     p.add_argument("--cluster-routing", action="store_true",
                    help="enable per-cluster config routing with control/exploration slices")
-    p.add_argument("--cluster-control-fraction", type=float, default=0.10)
-    p.add_argument("--cluster-exploration-fraction", type=float, default=0.15)
+    p.add_argument("--cluster-control-fraction", type=float, default=0.25)
+    p.add_argument("--cluster-exploration-fraction", type=float, default=0.25)
     p.add_argument("--cluster-routing-confidence", type=float, default=0.60)
+    p.add_argument("--cluster-random-seed", type=int, default=0)
 
     # LoCoMo
     p.add_argument("--sample", type=int, default=None, help="LoCoMo sample index")
@@ -201,6 +219,12 @@ def main():
     p.add_argument("--categories", nargs="*", default=None)
     p.add_argument("--topics", nargs="*", default=None)
     p.add_argument("--max-per-category", type=int, default=None)
+    p.add_argument(
+        "--membench-category-hints",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="include category-specific reasoning hints in MemBench answer prompts",
+    )
 
     # Shared QA cap
     p.add_argument("--max-qa", type=int, default=None, help="cap QA per sample (LoCoMo)")
@@ -224,6 +248,21 @@ def main():
 
     # LLM
     key_cfg = _load_key_config(args.key_file)
+    if (
+        args.llm_temperature is not None
+        or args.llm_seed is not None
+        or args.reasoning_effort is not None
+        or args.cache_bypass
+    ):
+        key_cfg = dict(key_cfg)
+        if args.llm_temperature is not None:
+            key_cfg["temperature"] = args.llm_temperature
+        if args.llm_seed is not None:
+            key_cfg["seed"] = args.llm_seed
+        if args.reasoning_effort is not None:
+            key_cfg["reasoning_effort"] = args.reasoning_effort
+        if args.cache_bypass:
+            key_cfg["cache_bypass"] = True
     if args.answer_model:
         key_cfg = dict(key_cfg)
         key_cfg["model"] = args.answer_model
@@ -291,6 +330,8 @@ def main():
         ledger_path=os.path.join(results_dir, "api_calls.jsonl"),
         summary_path=os.path.join(results_dir, "api_cache_summary.json"),
     )
+    if args.resume:
+        tracker.load_existing_ledger()
     llm_call = _make_llm_call(key_cfg, tracker)
 
     mat_round = args.maturation_round
@@ -302,19 +343,23 @@ def main():
             mat_round = 5
 
     cfg = EvolutionConfig(
-        max_rounds=max(args.max_rounds, (mat_round or 0) + 2),
+        max_rounds=(1 if args.static else max(args.max_rounds, (mat_round or 0) + 2)),
         convergence_threshold=0.005,
         initial_retrieval_config=ret_cfg,
         cache_dir=cache_dir,
         results_dir=results_dir,
         maturation_round=mat_round,
         api_concurrency=max(1, args.api_concurrency),
+        max_consec_noaccept=max(1, args.max_consec_noaccept),
         cluster_self_evolution=args.cluster_self_evolution,
+        cluster_freeze_global_config=args.cluster_freeze_global_config,
         cluster_structure_interval=max(1, args.cluster_structure_interval),
         cluster_routing_enabled=args.cluster_routing,
         cluster_control_fraction=args.cluster_control_fraction,
         cluster_exploration_fraction=args.cluster_exploration_fraction,
         cluster_routing_confidence_threshold=args.cluster_routing_confidence,
+        cluster_random_seed=args.cluster_random_seed,
+        freeze_memories=args.freeze_memories,
         run_id=run_id,
         resume_run=args.resume,
         allow_max_rounds_extension=args.allow_max_rounds_extension,

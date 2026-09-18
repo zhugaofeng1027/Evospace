@@ -54,7 +54,9 @@ _CAT_ID = {
 }
 
 
-def _turns_from_session(session_raw: list[dict]) -> list[dict]:
+def _turns_from_session(
+    session_raw: list[dict], *, session_index: int = 0,
+) -> list[dict]:
     """A MemBench session stores paired user/assistant messages per turn.
     We split them into two EvolveMem turns per original turn.
     """
@@ -67,11 +69,13 @@ def _turns_from_session(session_raw: list[dict]) -> list[dict]:
             prefix = f"[{time_str}" + (f" @ {place}" if place else "") + "] "
         if msg.get("user_message"):
             turns.append({
+                "dia_id": f"D{session_index + 1}:{len(turns) + 1}",
                 "speaker": "User",
                 "text": prefix + msg["user_message"],
             })
         if msg.get("assistant_message"):
             turns.append({
+                "dia_id": f"D{session_index + 1}:{len(turns) + 1}",
                 "speaker": "Assistant",
                 "text": prefix + msg["assistant_message"],
             })
@@ -83,6 +87,9 @@ class MemBenchAdapter(BenchmarkAdapter):
     primary_metric = "accuracy"
     # Use qtype (string category name e.g. "simple"/"highlevel") not the int id
     subcategory_keys = ("agent", "qtype", "topic")
+
+    def __init__(self, *, category_hints: bool = True) -> None:
+        self.category_hints = category_hints
 
     def score_all(self, prediction: str, reference: str, qa: dict) -> dict:
         meta = qa.get("meta", {}) or {}
@@ -134,7 +141,7 @@ class MemBenchAdapter(BenchmarkAdapter):
                     sessions = []
                     for si, ses in enumerate(ml):
                         sid = f"{cat}_{topic}_{tid}_s{si}"
-                        turns = _turns_from_session(ses)
+                        turns = _turns_from_session(ses, session_index=si)
                         # Use the first turn's time as the session date marker
                         date_str = ""
                         if ses and ses[0].get("time"):
@@ -195,11 +202,12 @@ class MemBenchAdapter(BenchmarkAdapter):
         )
         system = (
             "You are a memory-grounded multiple-choice question answerer. "
-            "You MUST pick exactly ONE letter (A/B/C/D). JSON only."
+            "You MUST return exactly ONE uppercase letter: A, B, C, or D. "
+            "Do not output reasoning, JSON, punctuation, or any other text."
         )
 
         cat_hint = ""
-        if qtype == "aggregative":
+        if self.category_hints and qtype == "aggregative":
             cat_hint = (
                 "\nThis is an AGGREGATION/COUNTING question. Before picking "
                 "an answer:\n"
@@ -210,7 +218,7 @@ class MemBenchAdapter(BenchmarkAdapter):
                 "Common trap: missing entities that appear in different "
                 "sessions or under variant names.\n"
             )
-        elif qtype == "knowledge_update":
+        elif self.category_hints and qtype == "knowledge_update":
             cat_hint = (
                 "\nThis is a KNOWLEDGE UPDATE question. Facts may have "
                 "changed during the conversation.\n"
@@ -219,7 +227,7 @@ class MemBenchAdapter(BenchmarkAdapter):
                 "different values, the LATEST one is correct.\n"
                 "  - Pay attention to timestamps/session order.\n"
             )
-        elif qtype == "post_processing":
+        elif self.category_hints and qtype == "post_processing":
             cat_hint = (
                 "\nThis question involves DERIVED or TRANSFORMED facts.\n"
                 "  - Look for modifications, computations, or inferences "
@@ -229,7 +237,7 @@ class MemBenchAdapter(BenchmarkAdapter):
                 "  - If the direct fact is not stated, infer it from "
                 "related context details.\n"
             )
-        elif qtype == "noisy":
+        elif self.category_hints and qtype == "noisy":
             cat_hint = (
                 "\nThe context may contain CONTRADICTORY or AMBIGUOUS info.\n"
                 "  - Focus on the most CONSISTENT and DEFINITIVE statements.\n"
@@ -237,7 +245,7 @@ class MemBenchAdapter(BenchmarkAdapter):
                 "uncertain mentions.\n"
                 "  - If conflicting, prefer the more recent statement.\n"
             )
-        elif qtype == "comparative":
+        elif self.category_hints and qtype == "comparative":
             cat_hint = (
                 "\nThis is a COMPARISON question.\n"
                 "  - Identify both entities being compared.\n"
@@ -254,8 +262,6 @@ class MemBenchAdapter(BenchmarkAdapter):
             f"1. Pick EXACTLY one letter from {{A,B,C,D}}.\n"
             f"2. Base your answer on the context; if context is incomplete "
             f"still pick the most plausible option.\n"
-            f"3. Think step-by-step in 'reasoning' before picking.\n"
-            f"4. Return JSON: {{\"reasoning\":\"step-by-step\",\"answer\":\"X\"}} "
-            f"where X is a single letter."
+            f"3. Return only that one uppercase letter, with no explanation."
         )
         return system, user

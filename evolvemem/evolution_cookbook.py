@@ -320,31 +320,6 @@ RECIPES_LOCOMO: list[Recipe] = [
         expected_lift_pp=1.5,
     ),
     Recipe(
-        name="cat3_dual_model_ensemble",
-        description=(
-            "Cat 3 MultiHop bimodal gold distribution: gold answers split "
-            "between short entity lookups (1-3 words) and inferential clauses "
-            "(10+ words). A single LLM cannot cover both modes optimally. "
-            "This recipe adds a secondary LLM (gpt-4.1) for Cat 3 only; a "
-            "deterministic question-pattern + length picker selects the "
-            "better candidate. Costs 1 extra LLM call per Cat 3 question "
-            "(~5% of total QA budget). Only effective on LoCoMo."
-        ),
-        trigger=lambda r, c, h: (
-            _cat_f1(r, 3) < 0.40
-            and not _has_override(c, 3, "answer_model_ensemble")
-            and c.get("locomo_cat3_inferential_nuanced", False)
-        ),
-        proposal={
-            "per_category_overrides": {
-                "3": {
-                    "answer_model_ensemble": "gpt-4.1",
-                },
-            },
-        },
-        expected_lift_pp=9.0,
-    ),
-    Recipe(
         name="escape_plateau_scalar_sweep",
         description=(
             "When evolution has stalled (3+ consecutive no-accept rounds) and "

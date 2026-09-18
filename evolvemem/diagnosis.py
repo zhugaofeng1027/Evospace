@@ -163,7 +163,6 @@ LoCoMo prompt-surface flags (only meaningful when benchmark=locomo; flip ON only
 - locomo_cat2_temporal_format (bool): enforce YYYY / YYYY-MM-DD / "Since YYYY" style and forbid "N years ago". Enable when cat2 predictions use "N years ago" / "last year" / word-duration forms while gold is YYYY / "Since YYYY".
 - locomo_cat3_inferential_nuanced (bool): allow 2-15-word nuanced yes/no-plus-reason answers (vs the 1-6-word hard floor). Enable when cat3 predictions are shorter and more absolute than gold (gold often contains "but" / "somewhat").
 - locomo_cat4_verbatim_copy (bool): force verbatim phrase copy from context (book title, plan, reason). Enable when cat4 predictions paraphrase / generalize while gold is a specific short phrase present in memory.
-- answer_model_ensemble (str|null): dual-model answer ensemble for Cat 3 multi-hop. Set to a secondary model name (e.g. "gpt-4.1") as a per_category_override for Cat 3 ONLY. When set, the engine calls BOTH the primary LLM and this secondary LLM on the same prompt, then picks the better answer via a question-pattern + length heuristic. Enable when Cat 3 F1 is low AND error analysis shows a bimodal gold distribution (some gold answers are 1-3 word entities, others are 10+ word inferential clauses). The ensemble costs 1 extra LLM call per Cat 3 question (~5% of total QA). Set via per_category_overrides: {{"3": {{"answer_model_ensemble": "gpt-4.1"}}}}. Only effective on LoCoMo (adapter guard).
 
 Extraction dimensions:
 - window_size, overlap, max_retries, chunk_size_on_failure, min_restatement_words.
@@ -178,7 +177,6 @@ Extraction dimensions:
 7. Prefer enabling something disabled in a weak initial BEFORE tuning a small int up/down.
 8. If residual "Unknown" or format-mismatch failures → enable_answer_verification=true on affected categories.
 9. LoCoMo prompt-surface flags are the single highest-ROI lever when their symptom matches (see symptom list above). Propose them early once you see the matching pattern — they are cheaper than +1 LLM call per QA and typically +10-30 pp on the affected category. Do NOT blanket-enable them; each flag should be tied to a specific cat-level symptom you can point to in raw_results.
-10. If Cat 3 multi-hop F1 is low AND gold answers show a bimodal length distribution (short entities AND long inferential clauses) → set answer_model_ensemble in per_category_overrides for Cat 3. This adds a secondary LLM to cover both modes.
 
 ## Output
 Return JSON with `parameter_suggestions` as a flat dict of field → new value. Fields MUST match RetrievalConfig field names exactly. Only include fields you want to change. You may also propose `extraction_suggestions` as a flat dict for ExtractionConfig fields.

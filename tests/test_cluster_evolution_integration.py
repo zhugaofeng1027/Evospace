@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -43,7 +44,7 @@ class _Engine(EvolutionEngine):
         ]
 
 
-def _engine(tmp_path: Path, *, enabled: bool) -> _Engine:
+def _engine(tmp_path: Path, *, enabled: bool, freeze_global: bool = False) -> _Engine:
     engine = _Engine(
         lambda *args, **kwargs: "",
         config=EvolutionConfig(
@@ -54,6 +55,8 @@ def _engine(tmp_path: Path, *, enabled: bool) -> _Engine:
             stage0_tracking=False,
             cluster_self_evolution=enabled,
             cluster_structure_interval=100,
+            cluster_freeze_global_config=freeze_global,
+            freeze_memories=freeze_global,
         ),
     )
     engine.diagnostics = _Diagnostics()
@@ -91,3 +94,31 @@ def test_enabled_mode_preserves_native_round_zero_then_learns_next_round(tmp_pat
     assert runtime.profiles["Q-2"][action_id] == [pytest.approx(-0.05)]
     assert (tmp_path / "cluster_state.json").exists()
     assert (tmp_path / "cluster_decisions.jsonl").exists()
+
+    round_zero = json.loads(
+        (tmp_path / "round_0" / "raw_results.jsonl").read_text().splitlines()[0]
+    )
+    round_one = json.loads(
+        (tmp_path / "round_1" / "raw_results.jsonl").read_text().splitlines()[0]
+    )
+    selection = round_zero["trajectory"]["cluster_evolution"]["next_action_selection"]
+    feedback = round_one["trajectory"]["cluster_evolution"]["feedback"]
+    assert selection["native_without_cluster"]["action_id"]
+    assert selection["cluster_with_override"]["selected_action_id"]
+    assert feedback["baseline_score"] == pytest.approx(0.4)
+    assert feedback["score"] == pytest.approx(0.6)
+    assert feedback["response"] == pytest.approx(0.2)
+
+
+def test_frozen_global_mode_never_mutates_the_incumbent_config(tmp_path) -> None:
+    engine = _engine(tmp_path, enabled=True, freeze_global=True)
+    initial = dict(engine.config.initial_retrieval_config.__dict__)
+
+    result = engine.evolve(
+        sessions=[],
+        qa_pairs=[{"question": "a"}, {"question": "b"}],
+        initial_memories=[],
+    )
+
+    assert all(round_result.evaluated_config == initial for round_result in result.rounds)
+    assert result.final_config == initial

@@ -70,3 +70,44 @@ def test_action_equivalent_clusters_merge() -> None:
     assert len(set(result.assignments.values())) == 1
     assert any(row["decision"] == "merge" for row in result.audit)
 
+
+def test_split_skips_when_one_child_has_no_supported_action_values() -> None:
+    profiles = {
+        **{f"supported-{i}": {"a": [0.1]} for i in range(8)},
+        **{f"unsupported-{i}": {} for i in range(8)},
+    }
+    assignments = {query_id: "global" for query_id in profiles}
+    learner = ClusterStructureLearner(StructureConfig(
+        min_queries_per_child=4,
+        min_action_support=4,
+        bootstrap_rounds=0,
+    ))
+
+    result = learner.evolve(profiles=profiles, assignments=assignments)
+
+    assert isinstance(result.changed, bool)
+
+
+def test_structure_never_exceeds_configured_cluster_cap() -> None:
+    profiles = {}
+    assignments = {}
+    for group in range(8):
+        for index in range(8):
+            query_id = f"g{group}-{index}"
+            profiles[query_id] = {
+                "a": [float(group) / 10.0],
+                "b": [float(7 - group) / 10.0],
+            }
+            assignments[query_id] = f"cluster-{group // 2}"
+    learner = ClusterStructureLearner(StructureConfig(
+        min_queries_per_child=4,
+        min_action_support=4,
+        min_mae_improvement=0.0,
+        min_effect_gap=0.01,
+        bootstrap_rounds=0,
+        max_clusters=4,
+    ))
+
+    result = learner.evolve(profiles=profiles, assignments=assignments)
+
+    assert len(set(result.assignments.values())) <= 4

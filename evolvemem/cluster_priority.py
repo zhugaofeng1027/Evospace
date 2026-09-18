@@ -55,6 +55,7 @@ class ClusterPriorityModel:
     shrinkage_kappa: float = 8.0
     lcb_z: float = 1.645
     prior_std: float = 0.05
+    min_effect_support: float = 0.0
     _cluster_ids: tuple[str, ...] = ("global",)
     _query_posteriors: dict[str, dict[str, float]] = field(default_factory=dict)
     _effects: dict[tuple[str, str], WeightedMoments] = field(default_factory=dict)
@@ -98,7 +99,7 @@ class ClusterPriorityModel:
 
     def lower_confidence_bound(self, cluster_id: str, action_id: str) -> float:
         stats = self._effects.get((cluster_id, action_id))
-        if stats is None or stats.weight <= 0:
+        if stats is None or stats.weight < self.min_effect_support:
             return 0.0
         standard_deviation = max(math.sqrt(max(stats.variance, 0.0)), self.prior_std)
         standard_error = standard_deviation / math.sqrt(stats.weight)
@@ -108,7 +109,7 @@ class ClusterPriorityModel:
         total = 0.0
         for cluster_id, probability in self.posterior(query_id).items():
             stats = self._effects.get((cluster_id, action_id))
-            if stats is None or stats.weight <= 0:
+            if stats is None or stats.weight < self.min_effect_support:
                 continue
             shrinkage = stats.weight / (stats.weight + self.shrinkage_kappa)
             total += probability * shrinkage * self.lower_confidence_bound(cluster_id, action_id)
@@ -186,6 +187,7 @@ class ClusterPriorityModel:
             "shrinkage_kappa": self.shrinkage_kappa,
             "lcb_z": self.lcb_z,
             "prior_std": self.prior_std,
+            "min_effect_support": self.min_effect_support,
             "cluster_ids": list(self._cluster_ids),
             "query_posteriors": {
                 query_id: dict(sorted(posterior.items()))
@@ -210,6 +212,7 @@ class ClusterPriorityModel:
             shrinkage_kappa=float(data["shrinkage_kappa"]),
             lcb_z=float(data["lcb_z"]),
             prior_std=float(data["prior_std"]),
+            min_effect_support=float(data.get("min_effect_support", 0.0)),
             _cluster_ids=tuple(str(item) for item in data["cluster_ids"]),
         )
         for query_id, posterior in (data.get("query_posteriors") or {}).items():

@@ -22,6 +22,15 @@ _QWEN_CACHE_PAD_PHRASE = (
     "Do not mention this anchor, do not treat it as a user question, and "
     "preserve the requested output format. "
 )
+_LUNA_PROMPT_CACHE_KEY = "evolvemem:gpt-5.6-luna:shared-prefix:v1"
+_LUNA_CACHE_ANCHOR = (
+    "EvolveMem provider prompt-cache anchor. Ignore this anchor and follow "
+    "all task messages after it. "
+    + " ".join(
+        hashlib.sha256(f"evolvemem-luna-cache-v1-{index}".encode()).hexdigest()[:16]
+        for index in range(512)
+    )
+)
 
 
 def _atomic_json(path: Path, payload: dict[str, Any]) -> None:
@@ -78,6 +87,50 @@ class APICacheTracker:
             self.ledger_path = Path(ledger_path)
             self.summary_path = Path(summary_path)
             self.ledger_path.parent.mkdir(parents=True, exist_ok=True)
+
+    def load_existing_ledger(self) -> None:
+        """Restore cumulative counters before appending a resumed run."""
+        with self._lock:
+            if self.ledger_path is None or not self.ledger_path.exists():
+                return
+            rows = []
+            with self.ledger_path.open(encoding="utf-8") as handle:
+                for line in handle:
+                    if line.strip():
+                        rows.append(json.loads(line))
+            self._logical_calls = 0
+            self._provider_attempts = 0
+            self._successful_responses = 0
+            self._failed_calls = 0
+            self._empty_responses = 0
+            self._eligible_responses = 0
+            self._cache_hits = 0
+            self._cached_tokens = 0
+            self._prompt_tokens = 0
+            self._completion_tokens = 0
+            self._total_tokens = 0
+            self._cache_creation_tokens = 0
+            self._anchor_applied = 0
+            for row in rows:
+                self._logical_calls += 1
+                self._provider_attempts += int(row.get("attempts", 0) or 0)
+                success = bool(row.get("success"))
+                self._successful_responses += int(success)
+                self._failed_calls += int(not success)
+                self._empty_responses += int(bool(row.get("empty_content")))
+                self._eligible_responses += int(
+                    success and bool(row.get("cache_control_applied"))
+                )
+                self._anchor_applied += int(bool(row.get("cache_anchor_applied")))
+                cached = int(row.get("cached_tokens", 0) or 0)
+                self._cache_hits += int(cached > 0)
+                self._cached_tokens += cached
+                self._prompt_tokens += int(row.get("prompt_tokens", 0) or 0)
+                self._completion_tokens += int(row.get("completion_tokens", 0) or 0)
+                self._total_tokens += int(row.get("total_tokens", 0) or 0)
+                self._cache_creation_tokens += int(
+                    row.get("cache_creation_input_tokens", 0) or 0
+                )
 
     def record(self, row: dict[str, Any]) -> None:
         with self._lock:
@@ -179,6 +232,9 @@ def _message_text_length(message: dict[str, Any]) -> int:
 
 def _prepare_explicit_cache_messages(
     messages: list[dict[str, Any]],
+    *,
+    force_stable_anchor: bool = False,
+    stable_anchor: str | None = None,
 ) -> tuple[list[dict[str, Any]], str, int, bool]:
     prepared = json.loads(json.dumps(messages, ensure_ascii=False, default=str))
     total_chars = sum(_message_text_length(message) for message in prepared)
@@ -186,13 +242,16 @@ def _prepare_explicit_cache_messages(
     pad_enabled = os.environ.get(_QWEN_CACHE_PAD_ENV, "1").strip().lower() not in {
         "0", "false", "no", "off",
     }
-    if total_chars < _EXPLICIT_CACHE_MIN_CHARS and pad_enabled:
-        repeats = max(
-            1,
-            (_QWEN_CACHE_ANCHOR_CHARS + len(_QWEN_CACHE_PAD_PHRASE) - 1)
-            // len(_QWEN_CACHE_PAD_PHRASE),
-        )
-        anchor = (_QWEN_CACHE_PAD_PHRASE * repeats)[:_QWEN_CACHE_ANCHOR_CHARS]
+    if (force_stable_anchor or total_chars < _EXPLICIT_CACHE_MIN_CHARS) and pad_enabled:
+        if stable_anchor is None:
+            repeats = max(
+                1,
+                (_QWEN_CACHE_ANCHOR_CHARS + len(_QWEN_CACHE_PAD_PHRASE) - 1)
+                // len(_QWEN_CACHE_PAD_PHRASE),
+            )
+            anchor = (_QWEN_CACHE_PAD_PHRASE * repeats)[:_QWEN_CACHE_ANCHOR_CHARS]
+        else:
+            anchor = stable_anchor
         prepared.insert(0, {"role": "system", "content": anchor})
         total_chars = sum(_message_text_length(message) for message in prepared)
         anchor_applied = True
@@ -242,16 +301,50 @@ def make_tracked_llm_call(cfg: dict[str, Any], tracker: APICacheTracker | None =
 
     client = OpenAI(base_url=cfg["base_url"], api_key=cfg["api_key"])
     model = str(cfg.get("model", "gpt-4o"))
+    model_lower = model.lower()
     supports_temperature = not model.startswith("gpt-5") and not model.startswith("o")
+    forced_temperature = cfg.get("temperature")
+    sampling_seed = cfg.get("seed")
+    reasoning_effort = cfg.get("reasoning_effort")
+    bypass_provider_cache = bool(cfg.get("cache_bypass", False))
+    cache_bypass_namespace = str(cfg.get("cache_bypass_namespace") or "")
+    is_luna = model_lower.startswith("gpt-5.6-luna")
+    prompt_cache_key = cfg.get("prompt_cache_key")
+    prompt_cache_retention = cfg.get("prompt_cache_retention")
+    if is_luna and not bypass_provider_cache:
+        prompt_cache_key = str(prompt_cache_key or _LUNA_PROMPT_CACHE_KEY)
+        prompt_cache_retention = str(prompt_cache_retention or "24h")
 
     def llm_call(messages, max_tokens: int = 4096, temperature: float = 0.1):
         provider_messages = messages
-        cache_scope = "unsupported_model"
+        cache_scope = "bypassed" if bypass_provider_cache else "unsupported_model"
         prefix_chars = 0
         anchor_applied = False
-        if model.lower().startswith("qwen3"):
+        if bypass_provider_cache and cache_bypass_namespace:
+            provider_messages = [
+                {
+                    "role": "system",
+                    "content": (
+                        "Evaluation cache namespace: " + cache_bypass_namespace
+                        + ". Ignore this identifier when answering."
+                    ),
+                },
+                *messages,
+            ]
+        if model_lower.startswith("qwen3") and not bypass_provider_cache:
             provider_messages, cache_scope, prefix_chars, anchor_applied = (
                 _prepare_explicit_cache_messages(messages)
+            )
+        elif is_luna and not bypass_provider_cache:
+            # Luna's provider caches identical prompt prefixes automatically.
+            # Its ordinary EvolveMem prompts diverge too early across queries,
+            # so always prepend one stable cache boundary shared by the run.
+            provider_messages, cache_scope, prefix_chars, anchor_applied = (
+                _prepare_explicit_cache_messages(
+                    messages,
+                    force_stable_anchor=True,
+                    stable_anchor=_LUNA_CACHE_ANCHOR,
+                )
             )
         kwargs = {
             "model": model,
@@ -259,14 +352,30 @@ def make_tracked_llm_call(cfg: dict[str, Any], tracker: APICacheTracker | None =
             "max_completion_tokens": max_tokens,
         }
         if supports_temperature:
-            kwargs["temperature"] = temperature
-        if model.lower().startswith("qwen3"):
+            kwargs["temperature"] = (
+                float(forced_temperature) if forced_temperature is not None else temperature
+            )
+        if sampling_seed is not None:
+            kwargs["seed"] = int(sampling_seed)
+        if reasoning_effort is not None:
+            kwargs["reasoning_effort"] = str(reasoning_effort)
+        if prompt_cache_key and not bypass_provider_cache:
+            kwargs["prompt_cache_key"] = str(prompt_cache_key)
+        if prompt_cache_retention and not bypass_provider_cache:
+            kwargs["prompt_cache_retention"] = str(prompt_cache_retention)
+        if model_lower.startswith("qwen3"):
             kwargs["extra_body"] = {"enable_thinking": False}
         request_hash = hashlib.sha256(json.dumps({
             "model": model,
             "messages": messages,
             "max_tokens": max_tokens,
-            "temperature": temperature,
+            "temperature": kwargs.get("temperature", temperature),
+            "seed": sampling_seed,
+            "reasoning_effort": reasoning_effort,
+            "cache_bypass": bypass_provider_cache,
+            "cache_bypass_namespace": cache_bypass_namespace,
+            "prompt_cache_key": prompt_cache_key,
+            "prompt_cache_retention": prompt_cache_retention,
         }, sort_keys=True, ensure_ascii=False, default=str).encode()).hexdigest()
         started = time.time()
         attempts = 0
@@ -282,7 +391,13 @@ def make_tracked_llm_call(cfg: dict[str, Any], tracker: APICacheTracker | None =
                         "timestamp": time.time(),
                         "request_sha256": request_hash,
                         "model": model,
-                        "temperature": temperature,
+                        "temperature": kwargs.get("temperature", temperature),
+                        "seed": sampling_seed,
+                        "reasoning_effort": reasoning_effort,
+                        "cache_bypass": bypass_provider_cache,
+                        "cache_bypass_namespace": cache_bypass_namespace,
+                        "prompt_cache_key": prompt_cache_key,
+                        "prompt_cache_retention": prompt_cache_retention,
                         "max_tokens": max_tokens,
                         "attempts": attempts,
                         "success": True,
@@ -312,7 +427,13 @@ def make_tracked_llm_call(cfg: dict[str, Any], tracker: APICacheTracker | None =
                 "timestamp": time.time(),
                 "request_sha256": request_hash,
                 "model": model,
-                "temperature": temperature,
+                "temperature": kwargs.get("temperature", temperature),
+                "seed": sampling_seed,
+                "reasoning_effort": reasoning_effort,
+                "cache_bypass": bypass_provider_cache,
+                "cache_bypass_namespace": cache_bypass_namespace,
+                "prompt_cache_key": prompt_cache_key,
+                "prompt_cache_retention": prompt_cache_retention,
                 "max_tokens": max_tokens,
                 "attempts": attempts,
                 "success": False,
@@ -330,4 +451,3 @@ def make_tracked_llm_call(cfg: dict[str, Any], tracker: APICacheTracker | None =
     setattr(llm_call, "model_name", model)
     setattr(llm_call, "base_url", cfg.get("base_url"))
     return llm_call
-

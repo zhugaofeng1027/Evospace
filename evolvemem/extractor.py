@@ -68,6 +68,41 @@ Return ONLY the JSON array. Extract at least 15 entries (more if the window cont
 multiple distinct facts). Prioritise completeness over brevity."""
 
 
+TARGETED_EVIDENCE_EXTRACTION_PROMPT = """You are repairing a memory store for specific failed questions.
+Read only the supplied evidence dialogue and create incremental memory entries that preserve the facts needed by the target questions.
+
+[Session {session_id} from {date}]
+{dialogue_text}
+
+[Targets]
+{targets_json}
+
+[Requirements]
+1. Use the evidence dialogue only. Never invent an answer from the target reference.
+2. Preserve exact surface forms that appear in the dialogue, especially names, quoted titles, dates, counts, frequencies, durations, and list items.
+3. `verbatim_spans` must contain one or more exact contiguous spans copied from the dialogue text.
+4. `source_dia_ids` must cite the dialogue ids supporting the entry.
+5. `target_qids` identifies which target questions the entry can support.
+6. Write a self-contained lossless restatement, but do not replace useful original wording such as "twice" with "2".
+
+[Output Format]
+Return only a JSON array:
+[
+  {{
+    "lossless_restatement": "self-contained fact",
+    "verbatim_spans": ["exact span from dialogue"],
+    "source_dia_ids": ["D1:3"],
+    "target_qids": ["query id"],
+    "keywords": ["keyword"],
+    "timestamp": "YYYY-MM-DD or null",
+    "location": "location or null",
+    "persons": ["name"],
+    "entities": ["entity"],
+    "topic": "topic phrase"
+  }}
+]"""
+
+
 @dataclass
 class ExtractionConfig:
     """Configuration for memory extraction."""
@@ -78,6 +113,7 @@ class ExtractionConfig:
     min_restatement_words: int = 5
     llm_max_tokens: int = 4096
     llm_temperature: float = 0.1
+    fail_on_empty_session: bool = False
 
 
 @dataclass
@@ -169,6 +205,7 @@ class MemoryExtractor:
         Returns:
             ExtractionResult with extracted memories.
         """
+        self._provider_budget_exhausted = False
         if not turns:
             return ExtractionResult(session_id=session_id, turn_count=0)
 
@@ -177,12 +214,16 @@ class MemoryExtractor:
         context_entries = list(prev_context or [])
 
         for wi, window in enumerate(windows):
+            if self._provider_budget_exhausted:
+                break
             memories = self._extract_window(
                 window, session_id, date_str, context_entries
             )
             if memories:
                 all_memories.extend(memories)
                 context_entries = [m["content"] for m in memories[-5:]]
+            elif self._provider_budget_exhausted:
+                break
             else:
                 # Fallback: try smaller chunks
                 logger.info(
@@ -247,8 +288,13 @@ class MemoryExtractor:
         all_memories = []
         results = []
         prev_context = None
+        previous_sample_id = None
 
         for idx, (session_id, date_str, turns) in enumerate(sessions):
+            sample_id = str(session_id).split("::", 1)[0]
+            if previous_sample_id is not None and sample_id != previous_sample_id:
+                prev_context = None
+            previous_sample_id = sample_id
             if session_id in done_sessions:
                 cached_mems = done_sessions[session_id]
                 all_memories.extend(cached_mems)
@@ -263,6 +309,15 @@ class MemoryExtractor:
             result = self.extract_session(
                 turns, session_id, date_str, prev_context
             )
+            if (
+                self.config.fail_on_empty_session
+                and turns
+                and not result.memories
+            ):
+                raise RuntimeError(
+                    f"Extraction produced no memories for non-empty session "
+                    f"{session_id}; checkpoint was not advanced"
+                )
             results.append(result)
             all_memories.extend(result.memories)
 
@@ -286,6 +341,152 @@ class MemoryExtractor:
             )
 
         return all_memories, results
+
+    def extract_targeted_evidence(
+        self,
+        turns: list[dict],
+        session_id: str,
+        date_str: str,
+        targets: list[dict],
+    ) -> ExtractionResult:
+        """Incrementally re-extract one evidence session for failed queries."""
+        self._provider_budget_exhausted = False
+        if not turns or not targets:
+            return ExtractionResult(session_id=session_id, turn_count=len(turns))
+        dialogue_lines = [
+            f"[{turn.get('dia_id', '?')}] {turn.get('speaker', '?')}: "
+            f"{turn.get('text', '')}"
+            for turn in turns
+        ]
+        dialogue_text = "\n".join(dialogue_lines)
+        target_payload = [
+            {
+                "qid": str(target.get("qid") or ""),
+                "question": str(target.get("question") or ""),
+                "evidence_ids": list(target.get("evidence_ids") or []),
+            }
+            for target in targets
+        ]
+        prompt = TARGETED_EVIDENCE_EXTRACTION_PROMPT.format(
+            session_id=session_id,
+            date=date_str,
+            dialogue_text=dialogue_text,
+            targets_json=json.dumps(target_payload, ensure_ascii=False, indent=2),
+        )
+        messages = [
+            {
+                "role": "system",
+                "content": (
+                    "You are a lossless evidence extraction assistant. "
+                    "Output valid JSON only."
+                ),
+            },
+            {"role": "user", "content": prompt},
+        ]
+        dialogue_source = "\n".join(str(turn.get("text") or "") for turn in turns)
+        for attempt in range(self.config.max_retries):
+            try:
+                response = self.llm_call(
+                    messages,
+                    self.config.llm_max_tokens,
+                    self.config.llm_temperature,
+                )
+                data = _robust_parse_json(response or "")
+                if isinstance(data, dict):
+                    data = data.get("entries") or data.get("memory_entries") or []
+                if not isinstance(data, list):
+                    continue
+                allowed_dia_ids = {
+                    str(turn.get("dia_id") or "").upper()
+                    for turn in turns
+                    if turn.get("dia_id")
+                }
+                allowed_target_qids = {
+                    str(target.get("qid") or "")
+                    for target in targets
+                    if target.get("qid")
+                }
+                memories = self._parse_targeted_items(
+                    data,
+                    session_id,
+                    dialogue_source,
+                    allowed_dia_ids,
+                    allowed_target_qids,
+                )
+                if memories:
+                    return ExtractionResult(
+                        session_id=session_id,
+                        memories=memories,
+                        turn_count=len(turns),
+                    )
+            except Exception as exc:
+                if isinstance(exc, RuntimeError) and str(exc) == "Provider-attempt hard cap exhausted":
+                    self._provider_budget_exhausted = True
+                    logger.info("Targeted extraction stopped: local provider budget exhausted")
+                    break
+                logger.warning(
+                    "Targeted extraction attempt %d error: %s", attempt + 1, exc,
+                )
+                time.sleep(3 * (attempt + 1))
+        fallback_memories = self._build_targeted_verbatim_fallback(
+            turns, targets, session_id,
+        )
+        if fallback_memories:
+            return ExtractionResult(
+                session_id=session_id,
+                memories=fallback_memories,
+                turn_count=len(turns),
+            )
+        return ExtractionResult(
+            session_id=session_id,
+            turn_count=len(turns),
+            success=False,
+            error="targeted evidence extraction failed",
+        )
+
+    @staticmethod
+    def _build_targeted_verbatim_fallback(
+        turns: list[dict],
+        targets: list[dict],
+        session_id: str,
+    ) -> list[dict]:
+        """Use exact cited dialogue turns when structured extraction fails."""
+        turn_by_id = {
+            str(turn.get("dia_id") or "").upper(): turn
+            for turn in turns
+            if turn.get("dia_id")
+        }
+        qids_by_dia_id: dict[str, set[str]] = {}
+        for target in targets:
+            qid = str(target.get("qid") or "")
+            for raw in target.get("evidence_ids") or []:
+                for dia_id in re.findall(r"\bD\d+\s*:\s*\d+\b", str(raw), re.I):
+                    normalized_id = re.sub(r"\s+", "", dia_id).upper()
+                    if normalized_id in turn_by_id and qid:
+                        qids_by_dia_id.setdefault(normalized_id, set()).add(qid)
+        memories = []
+        for dia_id, qids in sorted(qids_by_dia_id.items()):
+            turn = turn_by_id[dia_id]
+            text = str(turn.get("text") or "").strip()
+            if not text:
+                continue
+            speaker = str(turn.get("speaker") or "").strip()
+            content = f"{speaker}: {text}" if speaker else text
+            memories.append({
+                "content": content,
+                "keywords": [],
+                "timestamp": None,
+                "location": None,
+                "persons": [speaker] if speaker else [],
+                "entities": [],
+                "topic": "targeted evidence verbatim fallback",
+                "session_id": session_id,
+                "verbatim_spans": [text],
+                "dia_ids": [dia_id],
+                "target_qids": sorted(qids),
+                "extraction_mode": "targeted_evidence_verbatim_fallback",
+            })
+        return memories
 
     def verify_coverage(
         self,
@@ -412,6 +613,10 @@ class MemoryExtractor:
                     return memories
 
             except Exception as e:
+                if isinstance(e, RuntimeError) and str(e) == "Provider-attempt hard cap exhausted":
+                    self._provider_budget_exhausted = True
+                    logger.info("Session extraction stopped: local provider budget exhausted")
+                    return []
                 logger.warning("Extraction attempt %d error: %s", attempt + 1, e)
                 time.sleep(3 * (attempt + 1))
 
@@ -428,6 +633,8 @@ class MemoryExtractor:
         all_memories = []
 
         for ci in range(0, len(turns), chunk_size):
+            if getattr(self, "_provider_budget_exhausted", False):
+                break
             chunk = turns[ci:ci + chunk_size]
             memories = self._extract_window(chunk, session_id, date_str, [])
             if memories:
@@ -457,5 +664,53 @@ class MemoryExtractor:
                 "entities": _ensure_list(item.get("entities", [])),
                 "topic": item.get("topic"),
                 "session_id": session_id,
+            })
+        return memories
+
+    def _parse_targeted_items(
+        self,
+        data: list,
+        session_id: str,
+        dialogue_source: str,
+        allowed_dia_ids: set[str],
+        allowed_target_qids: set[str],
+    ) -> list[dict]:
+        """Validate targeted entries and retain exact evidence provenance."""
+        memories = []
+        for item in data:
+            if not isinstance(item, dict):
+                continue
+            restatement = str(item.get("lossless_restatement") or "").strip()
+            if len(restatement.split()) < self.config.min_restatement_words:
+                continue
+            spans = _ensure_list(item.get("verbatim_spans"))
+            spans = [span for span in spans if span and span in dialogue_source]
+            dia_ids = _ensure_list(
+                item.get("source_dia_ids") or item.get("dia_ids")
+            )
+            dia_ids = [
+                re.sub(r"\s+", "", dia_id).upper()
+                for dia_id in dia_ids
+                if re.sub(r"\s+", "", dia_id).upper() in allowed_dia_ids
+            ]
+            target_qids = [
+                qid for qid in _ensure_list(item.get("target_qids"))
+                if qid in allowed_target_qids
+            ]
+            if not spans or not dia_ids or not target_qids:
+                continue
+            memories.append({
+                "content": restatement,
+                "keywords": _ensure_list(item.get("keywords", [])),
+                "timestamp": item.get("timestamp"),
+                "location": item.get("location"),
+                "persons": _ensure_list(item.get("persons", [])),
+                "entities": _ensure_list(item.get("entities", [])),
+                "topic": item.get("topic"),
+                "session_id": session_id,
+                "verbatim_spans": spans,
+                "dia_ids": dia_ids,
+                "target_qids": target_qids,
+                "extraction_mode": "targeted_evidence",
             })
         return memories

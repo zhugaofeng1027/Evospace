@@ -15,7 +15,9 @@ with the MemoryStore/MemoryUnit system.
 from __future__ import annotations
 
 import logging
+import os
 import re
+import threading
 from collections import defaultdict
 from dataclasses import dataclass, field
 from typing import Any
@@ -177,15 +179,9 @@ class RetrievalConfig:
     # default on lighter tasks.
     answer_model: str | None = None
 
-    # Dual-model ensemble for Cat 3 (v8). When set on Cat 3 per-cat
-    # override, the answer generator calls TWO LLMs in parallel: the
-    # primary (answer_model or default llm_call) and this secondary
-    # model, then picks between the two via a Q+length heuristic
-    # (_pick_cat3_answer in evolution.py). Offline validation: Q+length
-    # picker recovers +1.60pp Cat 3 over single-best (v4 prompt, 4-
-    # sample). Oracle upper bound over 31 Cat 3 Q's is 0.4401 vs 0.3863
-    # single-best, so substantial headroom. 2x LLM cost on ~5% of
-    # questions — negligible total overhead.
+    # Deprecated compatibility field. Historical run configs may still
+    # contain it, but evolution and answer generation intentionally ignore it
+    # so a candidate config can never trigger a second answer-model call.
     answer_model_ensemble: str | None = None
 
     # ── MMR (Maximal Marginal Relevance) diversity rerank ──
@@ -233,7 +229,13 @@ class MultiViewIndex:
     - Structured: person/location/entity inverted indices
     """
 
-    def __init__(self, memories: list[dict], embedder: Any = None):
+    def __init__(
+        self,
+        memories: list[dict],
+        embedder: Any = None,
+        *,
+        query_scoped_targeting: bool = False,
+    ):
         """Build index from memory dicts.
 
         Args:
@@ -243,6 +245,10 @@ class MultiViewIndex:
         self.memories = memories
         self.contents = [m.get("content", "") for m in memories]
         self.embedder = embedder
+        self.query_scoped_targeting = bool(query_scoped_targeting)
+        self._query_scope = threading.local()
+        self._embedder_lock = threading.Lock()
+        self._semantic_query_cache: dict[str, np.ndarray] = {}
 
         # Semantic index — encode a text that concatenates the fact content
         # with its keywords/persons/entities/topic metadata. This gives the
@@ -272,17 +278,32 @@ class MultiViewIndex:
         self.embeddings = None
         if embedder is not None and self.embed_texts:
             logger.info("Building semantic index for %d memories...", len(self.embed_texts))
+            show_encode_progress = os.environ.get("EVOLVEMEM_ENCODE_PROGRESS") == "1"
             self.embeddings = embedder.encode(
-                self.embed_texts, show_progress_bar=False, normalize_embeddings=True
+                self.embed_texts,
+                show_progress_bar=show_encode_progress,
+                normalize_embeddings=True,
             )
 
         # BM25 index
         self.bm25 = None
         self.bm25_corpus = [c.lower().split() for c in self.contents]
-        if self.bm25_corpus:
+        self._target_indices_by_qid: dict[str, list[int]] = defaultdict(list)
+        if self.query_scoped_targeting:
+            self._bm25_doc_indices = [
+                index for index, memory in enumerate(memories)
+                if not (memory.get("target_qids") or [])
+            ]
+            for index, memory in enumerate(memories):
+                for qid in memory.get("target_qids") or []:
+                    self._target_indices_by_qid[str(qid)].append(index)
+        else:
+            self._bm25_doc_indices = list(range(len(memories)))
+        bm25_corpus = [self.bm25_corpus[index] for index in self._bm25_doc_indices]
+        if bm25_corpus:
             try:
                 from rank_bm25 import BM25Okapi
-                self.bm25 = BM25Okapi(self.bm25_corpus)
+                self.bm25 = BM25Okapi(bm25_corpus)
                 logger.info("BM25 index built")
             except ImportError:
                 logger.warning("rank_bm25 not installed, BM25 search disabled")
@@ -304,8 +325,10 @@ class MultiViewIndex:
                 if p:
                     self.person_index[p.lower()].add(i)
             loc = m.get("location")
-            if loc:
-                self.location_index[loc.lower()].add(i)
+            locations = loc if isinstance(loc, list) else [loc]
+            for location in locations:
+                if location:
+                    self.location_index[str(location).lower()].add(i)
             for e in m.get("entities", []):
                 if e:
                     self.entity_index[e.lower()].add(i)
@@ -334,12 +357,37 @@ class MultiViewIndex:
             len(self.topic_index), len(self.topic_token_index),
         )
 
+    def set_query_scope(self, qid: str | None) -> None:
+        """Bind targeted-memory visibility to the current worker thread."""
+        self._query_scope.qid = str(qid or "")
+
+    def _memory_visible(self, memory_index: int) -> bool:
+        if not self.query_scoped_targeting:
+            return True
+        target_qids = self.memories[memory_index].get("target_qids") or []
+        if not target_qids:
+            return True
+        current_qid = str(getattr(self._query_scope, "qid", "") or "")
+        return current_qid in {str(qid) for qid in target_qids}
+
     def semantic_search(self, query: str, top_k: int = 20) -> list[tuple[int, float]]:
         """Semantic similarity search. Returns (index, score) pairs."""
         if self.embeddings is None or self.embedder is None:
             return []
-        qe = self.embedder.encode([query], normalize_embeddings=True)
+        with self._embedder_lock:
+            qe = self._semantic_query_cache.get(query)
+            if qe is None:
+                qe = self.embedder.encode(
+                    [query],
+                    show_progress_bar=False,
+                    normalize_embeddings=True,
+                )
+                self._semantic_query_cache[query] = qe
         scores = (self.embeddings @ qe.T).flatten()
+        if self.query_scoped_targeting:
+            for index in range(len(scores)):
+                if not self._memory_visible(index):
+                    scores[index] = -np.inf
         top_idx = np.argsort(-scores)[:top_k]
         return [(int(i), float(scores[i])) for i in top_idx if scores[i] > 0.05]
 
@@ -348,9 +396,61 @@ class MultiViewIndex:
         if self.bm25 is None or not keywords:
             return []
         query_tokens = " ".join(keywords).lower().split()
-        scores = self.bm25.get_scores(query_tokens)
-        top_idx = np.argsort(-scores)[:top_k]
-        return [(int(i), float(scores[i])) for i in top_idx if scores[i] > 0]
+        base_scores = self.bm25.get_scores(query_tokens)
+        base_order = np.argsort(-base_scores)
+        base_candidates = [
+            (memory_index, float(base_scores[corpus_index]))
+            for corpus_index in base_order
+            for memory_index in [self._bm25_doc_indices[int(corpus_index)]]
+            if base_scores[corpus_index] > 0
+        ]
+        if not self.query_scoped_targeting:
+            return base_candidates[:top_k]
+        candidates = list(base_candidates)
+        if self.query_scoped_targeting:
+            current_qid = str(getattr(self._query_scope, "qid", "") or "")
+            for memory_index in self._target_indices_by_qid.get(current_qid, []):
+                score = self._score_target_bm25(memory_index, query_tokens)
+                if score > 0:
+                    candidates.append((memory_index, score))
+        base_rank = {
+            memory_index: rank
+            for rank, (memory_index, _) in enumerate(base_candidates)
+        }
+        candidates.sort(key=lambda item: (
+            -item[1],
+            base_rank.get(item[0], len(base_rank) + item[0]),
+        ))
+        return candidates[:top_k]
+
+    def _score_target_bm25(
+        self,
+        memory_index: int,
+        query_tokens: list[str],
+    ) -> float:
+        """Score one scoped document without changing base-corpus IDF."""
+        import math
+
+        tokens = self.bm25_corpus[memory_index]
+        frequencies = defaultdict(int)
+        for token in tokens:
+            frequencies[token] += 1
+        document_length = len(tokens)
+        corpus_size = max(1, int(self.bm25.corpus_size))
+        score = 0.0
+        for token in query_tokens:
+            frequency = frequencies.get(token, 0)
+            if not frequency:
+                continue
+            idf = self.bm25.idf.get(token)
+            if idf is None:
+                idf = math.log(corpus_size + 0.5) - math.log(0.5)
+            denominator = frequency + self.bm25.k1 * (
+                1.0 - self.bm25.b
+                + self.bm25.b * document_length / max(self.bm25.avgdl, 1e-9)
+            )
+            score += idf * frequency * (self.bm25.k1 + 1.0) / denominator
+        return float(score)
 
     def structured_search(
         self,
@@ -385,6 +485,9 @@ class MultiViewIndex:
 
         if candidates is None:
             return []
+        candidates = {
+            index for index in candidates if self._memory_visible(index)
+        }
         return [(i, 1.0) for i in list(candidates)[:top_k]]
 
     def seed_entity_expand(
@@ -476,7 +579,8 @@ class MultiViewIndex:
         # location) match; person-only co-occurrence is too noisy on
         # LoCoMo (2-3 persons per sample, every memory mentions them).
         ranked = [
-            (mid, sc) for mid, sc in scores.items() if sc >= min_score
+            (mid, sc) for mid, sc in scores.items()
+            if sc >= min_score and self._memory_visible(mid)
         ]
         ranked.sort(key=lambda x: -x[1])
         return ranked[:top_k]

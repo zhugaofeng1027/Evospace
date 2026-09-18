@@ -44,5 +44,12 @@ idea-stage/
 analysis-tmp/
 .DS_Store
 
+# Local experiment outputs, datasets, caches, and archives
+artifacts/
+baseline/
+evolution_cache/
+exp/
+patch_scope_*_results_*.tar.gz
+
 # Generated experiment workspaces and per-query snapshots
 experiments/

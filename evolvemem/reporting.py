@@ -56,6 +56,7 @@ def compact_result(
                 "gate_passed": getattr(round_result, "gate_passed", None),
                 "state_committed": getattr(round_result, "state_committed", None),
                 "promotion_label": getattr(round_result, "promotion_label", None),
+                "evaluation_curves": getattr(round_result, "evaluation_curves", {}),
             }
             for round_result in result.rounds
         ],

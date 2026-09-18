@@ -17,6 +17,8 @@ self-evolution path.
 - `run_evolution.py`: direct evolution command-line entry point.
 - `scripts/`: data preparation, corrected offline replay, reporting, and
   framework-figure utilities retained for the cluster method.
+  - `scripts/transfer/`: the unified `transfer.py` entry point, frozen
+    cross-backbone protocols, and provider-free cross-dataset manifests.
 - `tests/`: focused cluster, cache, logging, and provenance tests.
 - `docs/`: evaluation contract and cluster method design.
 - `paper_drafts/cluster_self_evolution/`: framework-figure notes.

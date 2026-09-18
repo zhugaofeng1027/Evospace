@@ -32,6 +32,7 @@ from typing import Any, Callable
 
 from .diagnosis import DiagnosisReport, MemoryDiagnostics, QAResult
 from .extractor import ExtractionConfig, MemoryExtractor
+from .layer_metrics import compute_layer_metrics
 from .multi_retriever import (
     MultiViewIndex,
     RetrievalConfig,
@@ -42,7 +43,7 @@ from .multi_retriever import (
 from .benchmarks.base import BenchmarkAdapter, token_f1
 from .memory_ledger import MemoryLedger
 from .meta_analysis import MetaEvolutionAnalyzer, MetaPlan
-from .cluster_candidates import NativeCandidateAdapter
+from .cluster_candidates import ActionCandidate, NativeCandidateAdapter
 from .cluster_runtime import ClusterEvolutionRuntime, RuntimeConfig
 from .cluster_structure import StructureConfig
 
@@ -126,7 +127,6 @@ def evolved_config() -> RetrievalConfig:
                 "mmr_diversity_weight": 0.5,
                 "mmr_candidate_pool": 40,
                 "max_context": 14,
-                "answer_model_ensemble": "gpt-4.1",
                 "enable_kg_expansion": False,
             },
             "4": {
@@ -235,23 +235,30 @@ class EvolutionConfig:
     # enabled, native TODO/cookbook selection remains rank zero and learned
     # cluster effects can only add a residual priority correction.
     cluster_self_evolution: bool = False
+    cluster_freeze_global_config: bool = False
     cluster_override_margin: float = 0.01
     cluster_shrinkage_kappa: float = 8.0
     cluster_lcb_z: float = 1.645
     cluster_prior_std: float = 0.05
     cluster_posterior_temperature: float = 0.05
     cluster_structure_interval: int = 50
-    cluster_min_queries_per_child: int = 8
-    cluster_min_action_support: int = 6
+    cluster_structure_observation_fraction: float = 0.5
+    cluster_min_effect_support: float = 20.0
+    cluster_effect_window_rounds: int = 2
+    cluster_require_same_global_config: bool = True
+    cluster_min_queries_per_child: int = 50
+    cluster_min_action_support: int = 20
     cluster_min_mae_improvement: float = 0.005
     cluster_min_effect_gap: float = 0.03
     cluster_bootstrap_rounds: int = 50
     cluster_min_stability: float = 0.8
     cluster_merge_effect_tolerance: float = 0.01
     cluster_random_seed: int = 0
+    cluster_max_clusters: int = 4
+    cluster_split_cooldown_rounds: int = 2
     cluster_routing_enabled: bool = True
-    cluster_control_fraction: float = 0.10
-    cluster_exploration_fraction: float = 0.15
+    cluster_control_fraction: float = 0.25
+    cluster_exploration_fraction: float = 0.25
     cluster_routing_confidence_threshold: float = 0.60
 
 
@@ -283,6 +290,7 @@ class RoundResult:
     gate_passed: bool | None = None
     state_committed: bool = True
     promotion_label: str = ""
+    evaluation_curves: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -404,13 +412,154 @@ def _serialize_retrieved(memories: list[RetrievedMemory]) -> list[dict]:
     ]
 
 
+def _force_scoped_target_context(
+    index: MultiViewIndex,
+    retrieved: list[RetrievedMemory],
+    max_context: int,
+) -> tuple[list[RetrievedMemory], dict]:
+    """Put every memory scoped to the active qid into the final context.
+
+    Query scoping historically controlled visibility inside each retriever,
+    but a targeted memory could still be discarded by multi-query union,
+    reranking, or the final context truncation.  The targeted repair contract
+    is stronger: once a memory is injected for a qid, it must reach that
+    qid's answer context.  This branch-independent delivery step reserves
+    context slots for all scoped memories, then fills the remainder with the
+    ordinary ranked retrieval output.
+
+    The SG extraction stage imposes no per-target cap on how many evidence
+    entries it emits, so a counting-style question can legitimately carry
+    more injections than the frozen retrieval window holds.  The window is
+    therefore a soft budget: it still governs every ordinary retrieval
+    decision, but a qid whose injection set overflows it is widened to fit
+    (recorded as ``budget_extended``) instead of dropping evidence.
+    """
+    if not bool(getattr(index, "query_scoped_targeting", False)):
+        return retrieved, {"enabled": False, "qid": "", "injected_ids": []}
+    qid = str(getattr(index._query_scope, "qid", "") or "")
+    indices = list(getattr(index, "_target_indices_by_qid", {}).get(qid, []))
+    if not qid or not indices:
+        return retrieved, {"enabled": True, "qid": qid, "injected_ids": []}
+
+    scoped: list[RetrievedMemory] = []
+    seen: set[tuple[str, str, str]] = set()
+    for memory_index in indices:
+        memory = index.memories[memory_index]
+        key = (
+            str(memory.get("memory_id") or ""),
+            str(memory.get("session_id") or memory.get("source_session_id") or ""),
+            str(memory.get("content") or ""),
+        )
+        if key in seen:
+            continue
+        seen.add(key)
+        scoped.append(RetrievedMemory(
+            content=memory.get("content", ""),
+            score=1_000_000_000.0,
+            persons=memory.get("persons", []),
+            timestamp=memory.get("timestamp"),
+            location=memory.get("location"),
+            entities=memory.get("entities", []),
+            topic=memory.get("topic"),
+            source="scoped_injection",
+            memory_id=memory.get("memory_id"),
+            session_id=memory.get("session_id") or memory.get("source_session_id"),
+            source_sample_id=memory.get("source_sample_id") or memory.get("sample_id"),
+            source_date=memory.get("source_date"),
+            dia_ids=list(memory.get("dia_ids") or []),
+        ))
+    budget = int(max_context)
+    budget_extended = False
+    if len(scoped) > budget:
+        # Widen this qid's window just enough to deliver every injection.
+        # Nothing is dropped, so the delivery contract still holds.
+        budget = len(scoped)
+        budget_extended = True
+    scoped_keys = {
+        (str(item.memory_id or ""), str(item.session_id or ""), item.content)
+        for item in scoped
+    }
+    ordinary = [
+        item for item in retrieved
+        if (str(item.memory_id or ""), str(item.session_id or ""), item.content)
+        not in scoped_keys
+    ]
+    result = scoped + ordinary[: max(0, budget - len(scoped))]
+    return result, {
+        "enabled": True,
+        "qid": qid,
+        "injected_ids": [str(item.memory_id) for item in scoped],
+        "injected_count": len(scoped),
+        "ordinary_count": len(result) - len(scoped),
+        "max_context": max_context,
+        "effective_context_budget": budget,
+        "budget_extended": budget_extended,
+    }
+
+
+def _membench_sample_id_from_session(session_id: Any) -> str:
+    """Return the independent MemBench sample prefix for a memory session."""
+    return str(session_id or "").split("::", 1)[0]
+
+
+def _build_membench_indices(
+    memories: list[dict], embedder: Any, *, query_scoped_targeting: bool = False,
+) -> dict[str, MultiViewIndex]:
+    """Build one retrieval index per independent MemBench sample."""
+    grouped: dict[str, list[dict]] = {}
+    for memory in memories:
+        sample_id = _membench_sample_id_from_session(memory.get("session_id"))
+        if not sample_id:
+            raise ValueError("MemBench memory is missing a sample-prefixed session_id")
+        grouped.setdefault(sample_id, []).append(memory)
+    return {
+        sample_id: MultiViewIndex(
+            sample_memories,
+            embedder,
+            query_scoped_targeting=query_scoped_targeting,
+        )
+        for sample_id, sample_memories in grouped.items()
+    }
+
+
+def _normalize_membench_verified_answer(
+    verified: str, qa: dict, fallback: str = "",
+) -> str:
+    """Normalize a MemBench verifier result to its required option letter."""
+    meta = qa.get("meta") or {}
+    extras = meta.get("extras") or {} if isinstance(meta, dict) else {}
+    choices = extras.get("choices") or {} if isinstance(extras, dict) else {}
+    valid_letters = {str(letter).strip().upper() for letter in choices}
+    if not valid_letters:
+        valid_letters = {"A", "B", "C", "D"}
+
+    text = str(verified or "").strip()
+    direct = re.fullmatch(r"\s*([A-Da-d])(?:[\s.)\]:-].*)?", text, re.DOTALL)
+    if direct and direct.group(1).upper() in valid_letters:
+        return direct.group(1).upper()
+
+    def normalize(value: Any) -> str:
+        cleaned = re.sub(r"[^a-z0-9\s]", " ", str(value).lower())
+        return re.sub(r"\s+", " ", cleaned).strip()
+
+    normalized = normalize(text)
+    for letter, option_text in choices.items():
+        if normalized and normalized == normalize(option_text):
+            return str(letter).strip().upper()
+
+    fallback_letter = str(fallback or "").strip().upper()
+    if fallback_letter in valid_letters:
+        return fallback_letter
+    return text
+
+
 def _parse_answer_payload(response: str) -> dict:
     """Return parsed answer plus model reasoning when JSON exposes it."""
     payload = {
         "raw_response": response or "",
         "reasoning": "",
         "answer": _parse_answer(response),
-        "parse_status": "fallback",
+        "parse_status": "fallback_plain",
     }
     if not response:
         payload["parse_status"] = "empty"
@@ -432,7 +581,55 @@ def _parse_answer_payload(response: str) -> dict:
                 return payload
     except (json.JSONDecodeError, AttributeError, TypeError):
         pass
+
+    # Recover an answer field from truncated/otherwise malformed JSON.  The
+    # provider occasionally emits a long reasoning string and reaches its
+    # output limit after beginning the answer field but before closing the
+    # surrounding object.  Decode JSON escapes when possible, while still
+    # accepting a missing closing quote.
+    match = re.search(
+        r'"answer"\s*:\s*"((?:\\.|[^"\\])*)', response, re.DOTALL
+    )
+    if match:
+        raw_answer = match.group(1).strip()
+        try:
+            answer = json.loads('"' + raw_answer + '"')
+        except json.JSONDecodeError:
+            answer = re.sub(r'\\(["\\/bfnrt])', r'\1', raw_answer)
+        answer = _clean_answer(str(answer))
+        if answer:
+            payload["answer"] = answer
+            payload["parse_status"] = "regex_answer"
+            return payload
+
+    # Do not turn a truncated JSON opening brace into the literal prediction
+    # "{".  Mark it explicitly so the caller can make one bounded retry.
+    stripped = response.lstrip()
+    if stripped.startswith("{") or stripped.startswith("```json"):
+        payload["answer"] = "unknown"
+        payload["parse_status"] = "malformed_json"
     return payload
+
+
+def _answer_payload_needs_retry(payload: dict) -> bool:
+    """Whether a JSON-contract answer warrants one bounded format retry."""
+    return payload.get("parse_status") in {"empty", "malformed_json"}
+
+
+def _json_answer_retry_messages(messages: list[dict]) -> list[dict]:
+    """Repeat the same evidence with a concise malformed-output correction."""
+    return [
+        *messages,
+        {
+            "role": "user",
+            "content": (
+                "Your previous response was malformed or truncated. Answer again "
+                "using one short valid JSON object only: "
+                '{"reasoning":"brief","answer":"final answer"}. '
+                "Do not include markdown or text outside the JSON object."
+            ),
+        },
+    ]
 
 
 def _append_retrieval_step(
@@ -457,52 +654,6 @@ def _append_retrieval_step(
     if extra:
         step.update(_json_safe(extra))
     trace.setdefault("retrieval", {}).setdefault("steps", []).append(step)
-
-
-def _pick_cat3_answer(
-    question: str,
-    answer_primary: str,
-    answer_secondary: str,
-) -> str:
-    """Cat 3 dual-model ensemble picker (v8).
-
-    Picks between two Cat 3 candidate answers using a question-pattern
-    + length heuristic derived from analysing 31 Cat 3 Q's where we
-    have both gpt-4o (primary) and gpt-4.1 (secondary) predictions:
-
-      - Synthesis Qs ("how might / how does / what role / what advice /
-        based on / considering / in light of"): gold tends to be 2-3
-        sentences. Prefer the LONGER of the two candidates.
-      - Everything else (yes/no, either-or, entity lookup, short
-        multi-hop): LoCoMo gold tends to be 1-5 words. Prefer the
-        SHORTER candidate.
-
-    Offline validation on 31 Cat 3 Q's (4-sample, s1/s3/s5/s8):
-      primary (gpt-4o v4 prompt):  0.3863
-      secondary (gpt-4.1 v4):      0.3626
-      oracle max:                  0.4401
-      picker_combined:             0.4023  (+1.60pp vs primary)
-    """
-    if not answer_primary:
-        return answer_secondary or "unknown"
-    if not answer_secondary:
-        return answer_primary
-
-    q = question.lower().strip()
-    l_primary = len(answer_primary.split())
-    l_secondary = len(answer_secondary.split())
-
-    prefer_long = q.startswith((
-        "how might", "how does", "how do ",
-        "what role", "what advice", "what challenges",
-        "based on", "considering", "in light of",
-        "what alternative",
-    ))
-    if prefer_long:
-        # prefer longer; ties → primary
-        return answer_primary if l_primary >= l_secondary else answer_secondary
-    # default: prefer shorter; ties → primary
-    return answer_primary if l_primary <= l_secondary else answer_secondary
 
 
 class EvolutionEngine:
@@ -716,6 +867,8 @@ class EvolutionEngine:
 
         for round_id in range(start_round, self.config.max_rounds):
             if (
+                not self.config.cluster_freeze_global_config
+                and
                 self.config.maturation_round is not None
                 and round_id == self.config.maturation_round
             ):
@@ -754,7 +907,14 @@ class EvolutionEngine:
                 memory for memory in memories
                 if str(memory.get("status") or "active").lower() == "active"
             ]
-            index = MultiViewIndex(active_memories, self.embedder)
+            if self.adapter is not None and self.adapter.name == "membench":
+                index = _build_membench_indices(active_memories, self.embedder)
+                logger.info(
+                    "Built %d isolated MemBench sample indices",
+                    len(index),
+                )
+            else:
+                index = MultiViewIndex(active_memories, self.embedder)
 
             # Phase 3: Answer all questions
             if round_id == 0 and initial_qa_results is not None:
@@ -785,6 +945,7 @@ class EvolutionEngine:
                     )
                 overall_f1 = float(selection_score(qa_results))
             zero_count = sum(1 for r in qa_results if r.f1 == 0)
+            evaluation_curves = self._cluster_evaluation_curves(qa_results)
 
             from collections import defaultdict
             cat_scores = defaultdict(list)
@@ -809,7 +970,7 @@ class EvolutionEngine:
                         continue
                     try:
                         pending = self._cluster_runtime.pending[query_id]
-                        self._cluster_runtime.resolve_feedback(
+                        resolved = self._cluster_runtime.resolve_feedback(
                             query_id=query_id,
                             round_id=round_id,
                             score=qa_result.f1,
@@ -818,6 +979,11 @@ class EvolutionEngine:
                                 f"query:{query_id}:action:{pending.action_id}"
                             ),
                         )
+                        if resolved:
+                            self._attach_cluster_feedback(
+                                qa_result,
+                                self._cluster_runtime.feedback_history[-1],
+                            )
                     except Exception:
                         logger.exception(
                             "Cluster feedback update failed for %s; native evolution continues",
@@ -836,7 +1002,28 @@ class EvolutionEngine:
             # acceptance_threshold to update the incumbent; otherwise we
             # revert the config and count this as a failed attempt. This
             # is what makes the learning curve monotonic.
-            if self.config.elitist:
+            if self.config.cluster_freeze_global_config:
+                previous_best = best_f1
+                if round_id == 0 or overall_f1 > best_f1:
+                    best_f1 = overall_f1
+                    best_token_f1 = token_f1
+                    best_round = round_id
+                best_config = dict(incumbent_before)
+                attempt_history.append({
+                    "round": round_id,
+                    "diff": {},
+                    "f1_before": None if round_id == 0 else previous_best,
+                    "f1_after": overall_f1,
+                    "token_f1_before": None if round_id == 0 else best_token_f1,
+                    "token_f1_after": token_f1,
+                    "delta": 0.0 if round_id == 0 else overall_f1 - previous_best,
+                    "accepted": True,
+                    "frozen_global": True,
+                })
+                accepted_this_round = True
+                improved_strict = overall_f1 > previous_best
+                consec_noaccept = 0
+            elif self.config.elitist:
                 if round_id == 0:
                     best_f1 = overall_f1
                     best_token_f1 = token_f1
@@ -941,6 +1128,11 @@ class EvolutionEngine:
                 gate_passed = None
                 state_committed = True
                 promotion_label = "BASELINE"
+            elif self.config.cluster_freeze_global_config:
+                executed_action = "FROZEN_GLOBAL"
+                gate_passed = None
+                state_committed = True
+                promotion_label = "FROZEN_GLOBAL"
             elif self.config.elitist:
                 if accepted_this_round:
                     executed_action = "ADOPT"
@@ -990,6 +1182,7 @@ class EvolutionEngine:
             # Even a converged/early-stop evaluation must emit its QA artifacts,
             # NOOP events, post-decision snapshot and resumable checkpoint.
             if stop_after_round is not None:
+                self._mark_terminal_cluster_selection(qa_results, stop_after_round)
                 all_metrics, subcategory_scores = self._aggregate_metrics(qa_results)
                 round_result = RoundResult(
                     round_id=round_id, f1=overall_f1,
@@ -1010,6 +1203,7 @@ class EvolutionEngine:
                     gate_passed=gate_passed,
                     state_committed=state_committed,
                     promotion_label=promotion_label,
+                    evaluation_curves=evaluation_curves,
                 )
                 result.rounds.append(round_result)
                 self._persist_qa_round(
@@ -1067,6 +1261,26 @@ class EvolutionEngine:
                         benchmark=benchmark_name,
                         max_changes=max_changes,
                     )
+                    if self.config.cluster_freeze_global_config:
+                        frozen_config = asdict(ret_config)
+                        frozen = ActionCandidate(
+                            action_id="native:frozen-global:v1",
+                            source="frozen_incumbent",
+                            patch={},
+                            resulting_config=frozen_config,
+                            native_rank=0,
+                            native_score=0.0,
+                            provenance="cluster_freeze_global_config",
+                        )
+                        candidates = [frozen] + [
+                            replace(
+                                candidate,
+                                native_rank=index,
+                                native_score=-self.config.cluster_override_margin * index,
+                            )
+                            for index, candidate in enumerate(candidates, 1)
+                            if candidate.resulting_config != frozen_config
+                        ]
                     query_ids = [
                         self._cluster_query_id(qa_result, index)
                         for index, qa_result in enumerate(qa_results)
@@ -1075,7 +1289,7 @@ class EvolutionEngine:
                         query_id: qa_result.f1
                         for query_id, qa_result in zip(query_ids, qa_results)
                     }
-                    if self.config.cluster_routing_enabled and len(self._cluster_runtime.priority.cluster_ids) > 1:
+                    if self.config.cluster_routing_enabled:
                         routing = self._cluster_runtime.select_per_cluster(
                             query_ids=query_ids, candidates=candidates, round_id=round_id,
                             # Anchor sparse cluster overrides to the *next*
@@ -1095,6 +1309,7 @@ class EvolutionEngine:
                         cluster_decision = self._cluster_runtime.select_and_register(
                             query_ids=query_ids, candidates=candidates, round_id=round_id,
                             baseline_scores=baseline_scores,
+                            global_config=candidates[0].resulting_config,
                         )
                         new_config_dict = dict(cluster_decision.selected.resulting_config)
                         if cluster_decision.selected.native_rank > 0:
@@ -1102,6 +1317,7 @@ class EvolutionEngine:
                                 "CLUSTER-OVERRIDE: "
                                 f"{candidates[0].action_id} -> {cluster_decision.selected.action_id}"
                             )
+                    self._attach_cluster_selections(qa_results)
                     self._persist_cluster_runtime()
                 except Exception:
                     logger.exception(
@@ -1217,6 +1433,9 @@ class EvolutionEngine:
                 logger.info("META-PROPOSAL: %s", meta_plan.new_dimension_proposal[:200])
 
             # Apply adjustments across the full evolvable surface
+            if self.config.cluster_freeze_global_config:
+                new_config_dict = asdict(ret_config)
+                improvements.append("CLUSTER-FROZEN-GLOBAL: incumbent unchanged")
             old_config = asdict(ret_config)
             EVOLVABLE_FIELDS = (
                 "semantic_top_k", "keyword_top_k", "structured_top_k", "max_context",
@@ -1322,6 +1541,7 @@ class EvolutionEngine:
                 gate_passed=gate_passed,
                 state_committed=state_committed,
                 promotion_label=promotion_label,
+                evaluation_curves=evaluation_curves,
             )
             result.rounds.append(round_result)
 
@@ -1381,6 +1601,7 @@ class EvolutionEngine:
                      "gate_passed": r.gate_passed,
                      "state_committed": r.state_committed,
                      "promotion_label": r.promotion_label}
+                    | {"evaluation_curves": r.evaluation_curves}
                     for r in result.rounds
                 ],
                 "total_duration": result.total_duration,
@@ -1399,6 +1620,8 @@ class EvolutionEngine:
             min_stability=self.config.cluster_min_stability,
             merge_effect_tolerance=self.config.cluster_merge_effect_tolerance,
             random_seed=self.config.cluster_random_seed,
+            max_clusters=self.config.cluster_max_clusters,
+            split_cooldown_rounds=self.config.cluster_split_cooldown_rounds,
         )
         return ClusterEvolutionRuntime(RuntimeConfig(
             override_margin=self.config.cluster_override_margin,
@@ -1407,6 +1630,10 @@ class EvolutionEngine:
             prior_std=self.config.cluster_prior_std,
             posterior_temperature=self.config.cluster_posterior_temperature,
             structure_interval=self.config.cluster_structure_interval,
+            structure_observation_fraction=self.config.cluster_structure_observation_fraction,
+            min_effect_support=self.config.cluster_min_effect_support,
+            effect_window_rounds=self.config.cluster_effect_window_rounds,
+            require_same_global_config=self.config.cluster_require_same_global_config,
             structure=structure,
             routing_confidence_threshold=self.config.cluster_routing_confidence_threshold,
             control_fraction=self.config.cluster_control_fraction,
@@ -1416,6 +1643,70 @@ class EvolutionEngine:
     @staticmethod
     def _cluster_query_id(qa_result: QAResult, index: int) -> str:
         return str(qa_result.qid or f"question_{index:06d}")
+
+    @staticmethod
+    def _cluster_evaluation_curves(qa_results: list[QAResult]) -> dict:
+        cohorts: dict[str, list[float]] = {
+            "incumbent_only": [],
+            "routed": [],
+            "all_in": [float(result.f1) for result in qa_results],
+        }
+        assignments: dict[str, int] = {}
+        any_routing = False
+        for result in qa_results:
+            trajectory = result.trajectory if isinstance(result.trajectory, dict) else {}
+            routing = (trajectory.get("input") or {}).get("cluster_routing")
+            if not isinstance(routing, dict):
+                continue
+            any_routing = True
+            assignment = str(routing.get("assignment_type") or "fallback")
+            assignments[assignment] = assignments.get(assignment, 0) + 1
+            if assignment in {"control", "fallback"}:
+                cohorts["incumbent_only"].append(float(result.f1))
+            elif assignment in {"routed", "exploration"}:
+                cohorts["routed"].append(float(result.f1))
+        if not any_routing:
+            cohorts["incumbent_only"] = list(cohorts["all_in"])
+        return {
+            name: {
+                "mean": sum(values) / len(values) if values else None,
+                "n": len(values),
+            }
+            for name, values in cohorts.items()
+        } | {"assignment_counts": assignments}
+
+    @staticmethod
+    def _cluster_evolution_trace(qa_result: QAResult) -> dict:
+        if not isinstance(qa_result.trajectory, dict):
+            qa_result.trajectory = {}
+        return qa_result.trajectory.setdefault("cluster_evolution", {})
+
+    def _attach_cluster_feedback(self, qa_result: QAResult, event: dict) -> None:
+        self._cluster_evolution_trace(qa_result)["feedback"] = _json_safe(event)
+
+    def _attach_cluster_selections(self, qa_results: list[QAResult]) -> None:
+        if self._cluster_runtime is None:
+            return
+        for index, qa_result in enumerate(qa_results):
+            query_id = self._cluster_query_id(qa_result, index)
+            selection = self._cluster_runtime.selection_for_query(query_id)
+            if selection is not None:
+                self._cluster_evolution_trace(qa_result)[
+                    "next_action_selection"
+                ] = _json_safe(selection)
+
+    def _mark_terminal_cluster_selection(
+        self,
+        qa_results: list[QAResult],
+        reason: str,
+    ) -> None:
+        if self._cluster_runtime is None:
+            return
+        for qa_result in qa_results:
+            self._cluster_evolution_trace(qa_result)["next_action_selection"] = {
+                "status": "terminal",
+                "reason": reason,
+            }
 
     def _persist_cluster_runtime(self) -> None:
         if self._cluster_runtime is None:
@@ -1514,12 +1805,17 @@ class EvolutionEngine:
                 "lock_answer_model": self.config.lock_answer_model,
                 "allow_max_rounds_extension": self.config.allow_max_rounds_extension,
                 "cluster_self_evolution": self.config.cluster_self_evolution,
+                "cluster_freeze_global_config": self.config.cluster_freeze_global_config,
                 "cluster_override_margin": self.config.cluster_override_margin,
                 "cluster_shrinkage_kappa": self.config.cluster_shrinkage_kappa,
                 "cluster_lcb_z": self.config.cluster_lcb_z,
                 "cluster_prior_std": self.config.cluster_prior_std,
                 "cluster_posterior_temperature": self.config.cluster_posterior_temperature,
                 "cluster_structure_interval": self.config.cluster_structure_interval,
+                "cluster_structure_observation_fraction": self.config.cluster_structure_observation_fraction,
+                "cluster_min_effect_support": self.config.cluster_min_effect_support,
+                "cluster_effect_window_rounds": self.config.cluster_effect_window_rounds,
+                "cluster_require_same_global_config": self.config.cluster_require_same_global_config,
                 "cluster_min_queries_per_child": self.config.cluster_min_queries_per_child,
                 "cluster_min_action_support": self.config.cluster_min_action_support,
                 "cluster_min_mae_improvement": self.config.cluster_min_mae_improvement,
@@ -1527,6 +1823,8 @@ class EvolutionEngine:
                 "cluster_bootstrap_rounds": self.config.cluster_bootstrap_rounds,
                 "cluster_min_stability": self.config.cluster_min_stability,
                 "cluster_merge_effect_tolerance": self.config.cluster_merge_effect_tolerance,
+                "cluster_max_clusters": self.config.cluster_max_clusters,
+                "cluster_split_cooldown_rounds": self.config.cluster_split_cooldown_rounds,
                 "cluster_random_seed": self.config.cluster_random_seed,
                 "cluster_routing_enabled": self.config.cluster_routing_enabled,
                 "cluster_control_fraction": self.config.cluster_control_fraction,
@@ -1678,6 +1976,7 @@ class EvolutionEngine:
                 "gate_passed": round_result.gate_passed,
                 "state_committed": round_result.state_committed,
                 "promotion_label": round_result.promotion_label,
+                "evaluation_curves": round_result.evaluation_curves,
             }, f, indent=2, default=str)
 
         round_path = os.path.join(self.config.results_dir, f"round_{round_id}.json")
@@ -1701,11 +2000,12 @@ class EvolutionEngine:
                 "gate_passed": round_result.gate_passed,
                 "state_committed": round_result.state_committed,
                 "promotion_label": round_result.promotion_label,
+                "evaluation_curves": round_result.evaluation_curves,
             }, f, indent=2, default=str)
 
     def _evaluate_qa(
         self,
-        index: MultiViewIndex,
+        index: MultiViewIndex | dict[str, MultiViewIndex],
         qa_pairs: list[dict],
         ret_config: RetrievalConfig,
         _force_sequential: bool = False,
@@ -1737,21 +2037,33 @@ class EvolutionEngine:
                 for done_n, fut in enumerate(as_completed(futures), 1):
                     qi = futures[fut]
                     results_by_idx[qi] = fut.result()[0]
-                    if done_n % 50 == 0 or done_n == len(qa_pairs):
-                        avg_primary = (
-                            sum(r.f1 for r in results_by_idx.values())
-                            / len(results_by_idx)
-                        )
-                        logger.info(
-                            "  [%d/%d] primary=%.4f",
-                            done_n, len(qa_pairs), avg_primary,
-                        )
+                    # Persist every completed query so external monitors can
+                    # report true query-level progress instead of jumping in
+                    # coarse fixed-size batches.
+                    avg_primary = (
+                        sum(r.f1 for r in results_by_idx.values())
+                        / len(results_by_idx)
+                    )
+                    logger.info(
+                        "  [%d/%d] primary=%.4f",
+                        done_n, len(qa_pairs), avg_primary,
+                    )
             return [results_by_idx[i] for i in range(len(qa_pairs))]
 
         results = []
+        index_pool = index
         global_ret_config = ret_config
 
         for qi, qa in enumerate(qa_pairs):
+            if isinstance(index_pool, dict):
+                sample_id = str(qa.get("_sample_id") or "")
+                if sample_id not in index_pool:
+                    raise KeyError(
+                        f"No isolated MemBench index for sample_id={sample_id!r}"
+                    )
+                index = index_pool[sample_id]
+            else:
+                index = index_pool
             ret_config = global_ret_config
             routing_meta = None
             if self._cluster_runtime is not None:
@@ -1772,6 +2084,8 @@ class EvolutionEngine:
             meta = qa.get("meta") or {}
             qid = meta.get("qid", "") if isinstance(meta, dict) else ""
             qtype = meta.get("qtype", "") if isinstance(meta, dict) else ""
+            if hasattr(index, "set_query_scope"):
+                index.set_query_scope(str(qid))
             trajectory: dict = {
                 "input": {
                     "qid": qid,
@@ -1790,6 +2104,13 @@ class EvolutionEngine:
                     "final_retrieved": [],
                 },
                 "reasoning": [],
+                "execution": {
+                    "global_retrieval_config": asdict(global_ret_config),
+                    "effective_retrieval_config": asdict(ret_config),
+                    "query_scoped_targeting": bool(
+                        getattr(index, "query_scoped_targeting", False)
+                    ),
+                },
                 "output": {},
             }
 
@@ -1855,6 +2176,25 @@ class EvolutionEngine:
                     reference_date=ref_date,
                 )
 
+            # Delivery guarantee for per-question repair memories.  This is
+            # deliberately after every primary retrieval branch (including
+            # intent planning and decomposition), so their merge/truncation
+            # cannot evict a scoped injection.
+            retrieved, scoped_delivery = _force_scoped_target_context(
+                index, retrieved, ret_config.max_context,
+            )
+            trajectory["retrieval"]["scoped_delivery"] = scoped_delivery
+            if scoped_delivery.get("injected_count"):
+                _append_retrieval_step(
+                    trajectory,
+                    strategy="scoped_delivery",
+                    query=question,
+                    hits=retrieved,
+                    config=ret_config,
+                    reference_date=ref_date,
+                    extra=scoped_delivery,
+                )
+
             # Optional: reflection rounds (re-retrieve with question + first draft)
             # Cat 5 (adversarial MCQ) skips reflection: the draft is a full option
             # sentence and re-retrieving with it pollutes the top-k with the
@@ -1900,6 +2240,7 @@ class EvolutionEngine:
             # having substantial context, retry with free-form generation.
             # In LoCoMo, Cat 5 gold is always the adversarial_answer (never
             # "Not mentioned"), so this can only help.
+            cat5_freeform_retry_applied = False
             if (category == 5
                     and "not mentioned" in prediction.lower()
                     and len(retrieved) >= 5
@@ -1910,6 +2251,7 @@ class EvolutionEngine:
                     question, retrieved, category, qa_retry,
                     trace=trajectory, stage="cat5_freeform_retry",
                 )
+                cat5_freeform_retry_applied = True
 
             # Optional: answer verification pass (2nd LLM call to validate/correct).
             # Cat 5 MCQ outputs are already one of two curated options; running
@@ -1937,7 +2279,10 @@ class EvolutionEngine:
                 "enable_answer_verification",
                 ret_config.enable_answer_verification,
             )
-            if cat_verify and retrieved and not skip_verify:
+            answer_verification_applied = bool(
+                cat_verify and retrieved and not skip_verify
+            )
+            if answer_verification_applied:
                 prediction = self._verify_answer(
                     question, retrieved, prediction, category, qa,
                     style=ret_config.verification_style,
@@ -1961,6 +2306,15 @@ class EvolutionEngine:
             serialized_retrieved = _serialize_retrieved(retrieved)
             retrieved_memory_ids = [str(r.memory_id) for r in retrieved]
             trajectory["retrieval"]["final_retrieved"] = serialized_retrieved
+            qa_extras = meta.get("extras") or {} if isinstance(meta, dict) else {}
+            trajectory["layer_metrics"] = compute_layer_metrics(
+                reference=reference,
+                memories=index.memories,
+                retrieved=serialized_retrieved,
+                evidence=(qa_extras.get("evidence") or []),
+                sample_id=str(qa.get("_sample_id") or ""),
+                score=score,
+            )
             trajectory["output"] = {
                 "prediction": prediction,
                 "reference": str(reference),
@@ -1971,6 +2325,12 @@ class EvolutionEngine:
                 ),
                 "retrieved_count": len(retrieved),
                 "retrieved_sources": sources,
+                "postprocessing": {
+                    "cat5_freeform_retry_applied": cat5_freeform_retry_applied,
+                    "answer_verification_requested": bool(cat_verify),
+                    "answer_verification_skipped": bool(skip_verify),
+                    "answer_verification_applied": answer_verification_applied,
+                },
             }
 
             results.append(QAResult(
@@ -2099,103 +2459,36 @@ class EvolutionEngine:
             "retrieved_count": len(retrieved),
         }
 
-        # Cat 3 dual-model ensemble: two LLMs cover the bimodal gold
-        # distribution, picker selects by question pattern + length.
-        eff_cfg = self._resolve_cat_config(category)
-        ensemble_model = getattr(eff_cfg, "answer_model_ensemble", None) \
-            if eff_cfg else None
-        # Benchmark guard: Cat 3 dual-ensemble is LoCoMo-specific. Other
-        # benchmarks share the category-int space (LongMemEval maps
-        # "multi-session" -> category=3 too), so without this guard a
-        # cross-benchmark transfer run with --initial terminal would
-        # silently activate the ensemble on LongMemEval multi-session
-        # Qs. We only want it on LoCoMo where it was tuned.
         adapter_name = getattr(self.adapter, "name", None) if self.adapter else None
-        if (category == 3 and ensemble_model
-                and self.llm_call_factory is not None
-                and adapter_name == "locomo"):
-            # Primary call: existing _pick_llm_call (gpt-4o or whatever
-            # answer_model override specifies).
-            primary_call = self._pick_llm_call(category)
-            primary_payload = {"raw_response": "", "reasoning": "", "answer": ""}
-            try:
-                resp_primary = primary_call(msgs, 512, 0.0)
-                primary_payload = _parse_answer_payload(resp_primary)
-                ans_primary = primary_payload["answer"]
-            except Exception as e:
-                logger.warning(
-                    "Cat 3 ensemble primary call failed: %s — returning 'unknown'",
-                    e,
-                )
-                ans_primary = ""
-                primary_payload["error"] = str(e)
-            # Secondary: the ensemble model (e.g. gpt-4.1). If it fails
-            # (content filter / network / transient), gracefully fall
-            # back to the primary answer so a single bad question never
-            # crashes the whole run.
-            secondary_payload = {"raw_response": "", "reasoning": "", "answer": ""}
-            try:
-                secondary_call = self._llm_call_cache.get(ensemble_model)
-                if secondary_call is None:
-                    secondary_call = self.llm_call_factory(ensemble_model)
-                    self._llm_call_cache[ensemble_model] = secondary_call
-                resp_secondary = secondary_call(msgs, 512, 0.0)
-                secondary_payload = _parse_answer_payload(resp_secondary)
-                ans_secondary = secondary_payload["answer"]
-            except Exception as e:
-                logger.warning(
-                    "Cat 3 ensemble secondary (%s) failed: %s — using primary only",
-                    ensemble_model, e,
-                )
-                ans_secondary = ""
-                secondary_payload["error"] = str(e)
-            # If both failed, surface 'unknown' (same as the non-ensemble
-            # path when retrieved is empty).
-            if not ans_primary and not ans_secondary:
-                if trace is not None:
-                    trace.setdefault("reasoning", []).append({
-                        **prompt_trace,
-                        "mode": "ensemble",
-                        "primary_model": getattr(primary_call, "model_name", None),
-                        "secondary_model": ensemble_model,
-                        "primary": primary_payload,
-                        "secondary": secondary_payload,
-                        "selected_answer": "unknown",
-                    })
-                return "unknown"
-            # Q+length heuristic picker (handles one-side-empty via
-            # its own early-return branches).
-            selected = _pick_cat3_answer(
-                question, ans_primary, ans_secondary,
-            )
-            if trace is not None:
+        call = self._pick_llm_call(category)
+        answer_max_tokens = 1024 if adapter_name == "membench" else 512
+        response = call(msgs, answer_max_tokens, 0.0)
+        parsed = _parse_answer_payload(response)
+        attempts = [(msgs, parsed, False)]
+        if _answer_payload_needs_retry(parsed):
+            retry_msgs = _json_answer_retry_messages(msgs)
+            retry_response = call(retry_msgs, answer_max_tokens, 0.0)
+            parsed = _parse_answer_payload(retry_response)
+            attempts.append((retry_msgs, parsed, True))
+        if trace is not None:
+            for attempt_index, (attempt_msgs, attempt_parsed, is_retry) in enumerate(
+                attempts, 1
+            ):
                 trace.setdefault("reasoning", []).append({
                     **prompt_trace,
-                    "mode": "ensemble",
-                    "primary_model": getattr(primary_call, "model_name", None),
-                    "secondary_model": ensemble_model,
-                    "primary": primary_payload,
-                    "secondary": secondary_payload,
-                    "selected_answer": selected,
+                    "messages": _json_safe(attempt_msgs),
+                    "mode": "single",
+                    "attempt_index": attempt_index,
+                    "json_format_retry": is_retry,
+                    "model": getattr(call, "model_name", None),
+                    "base_url": getattr(call, "base_url", None),
+                    "raw_response": attempt_parsed["raw_response"],
+                    "parsed": {
+                        "reasoning": attempt_parsed["reasoning"],
+                        "answer": attempt_parsed["answer"],
+                        "parse_status": attempt_parsed["parse_status"],
+                    },
                 })
-            return selected
-
-        call = self._pick_llm_call(category)
-        response = call(msgs, 512, 0.0)
-        parsed = _parse_answer_payload(response)
-        if trace is not None:
-            trace.setdefault("reasoning", []).append({
-                **prompt_trace,
-                "mode": "single",
-                "model": getattr(call, "model_name", None),
-                "base_url": getattr(call, "base_url", None),
-                "raw_response": parsed["raw_response"],
-                "parsed": {
-                    "reasoning": parsed["reasoning"],
-                    "answer": parsed["answer"],
-                    "parse_status": parsed["parse_status"],
-                },
-            })
         return parsed["answer"]
 
     def _verify_answer(
@@ -2216,7 +2509,13 @@ class EvolutionEngine:
         doesn't match what the reference expects.
         """
         context = format_context(retrieved, max_items=20)
-        if style == "multi_candidate":
+        adapter_name = getattr(self.adapter, "name", None) if self.adapter else None
+        if adapter_name == "membench":
+            instr = (
+                "Review the candidate answer against the context and options. "
+                "Return exactly one option letter: A, B, C, or D."
+            )
+        elif style == "multi_candidate":
             instr = (
                 "Review the candidate answer. If it is wrong, give the correct "
                 "answer. If the candidate is 'Unknown' but the context contains "
@@ -2230,13 +2529,24 @@ class EvolutionEngine:
                 "context. Format numbers as Arabic digits, years as YYYY. "
                 "Keep the answer concise (1-8 words)."
             )
-        system = "Answer verifier. JSON output only."
+        if adapter_name == "membench":
+            system = (
+                "Multiple-choice answer verifier. Return exactly one uppercase "
+                "letter: A, B, C, or D. No explanation or JSON."
+            )
+            output_contract = "Return only one uppercase letter: A, B, C, or D."
+        else:
+            system = "Answer verifier. JSON output only."
+            output_contract = (
+                "Return JSON: {\"reasoning\":\"brief\","
+                "\"answer\":\"final answer\"}"
+            )
         user = (
             f"Question: {question}\n\n"
             f"Context:\n{context}\n\n"
             f"Candidate answer: {candidate}\n\n"
             f"{instr}\n\n"
-            "Return JSON: {\"reasoning\":\"brief\",\"answer\":\"final answer\"}"
+            f"{output_contract}"
         )
         msgs = [
             {"role": "system", "content": system},
@@ -2246,24 +2556,43 @@ class EvolutionEngine:
             call = self._pick_llm_call(category)
             response = call(msgs, 256, 0.0)
             parsed = _parse_answer_payload(response)
+            attempts = [(msgs, parsed, False)]
+            if _answer_payload_needs_retry(parsed):
+                retry_msgs = _json_answer_retry_messages(msgs)
+                retry_response = call(retry_msgs, 256, 0.0)
+                parsed = _parse_answer_payload(retry_response)
+                attempts.append((retry_msgs, parsed, True))
             verified = parsed["answer"]
             if trace is not None:
-                trace.setdefault("reasoning", []).append({
-                    "stage": "answer_verification",
-                    "style": style,
-                    "candidate": candidate,
-                    "messages": _json_safe(msgs),
-                    "model": getattr(call, "model_name", None),
-                    "base_url": getattr(call, "base_url", None),
-                    "raw_response": parsed["raw_response"],
-                    "parsed": {
-                        "reasoning": parsed["reasoning"],
-                        "answer": parsed["answer"],
-                        "parse_status": parsed["parse_status"],
-                    },
-                })
+                for attempt_index, (
+                    attempt_msgs, attempt_parsed, is_retry,
+                ) in enumerate(attempts, 1):
+                    trace.setdefault("reasoning", []).append({
+                        "stage": "answer_verification",
+                        "style": style,
+                        "candidate": candidate,
+                        "messages": _json_safe(attempt_msgs),
+                        "attempt_index": attempt_index,
+                        "json_format_retry": is_retry,
+                        "model": getattr(call, "model_name", None),
+                        "base_url": getattr(call, "base_url", None),
+                        "raw_response": attempt_parsed["raw_response"],
+                        "parsed": {
+                            "reasoning": attempt_parsed["reasoning"],
+                            "answer": attempt_parsed["answer"],
+                            "parse_status": attempt_parsed["parse_status"],
+                        },
+                    })
+            if adapter_name == "membench" and qa is not None:
+                return _normalize_membench_verified_answer(
+                    verified, qa, fallback=candidate,
+                )
             # Safety: if verification returns empty, keep candidate
-            return verified if verified.strip() else candidate
+            return (
+                verified
+                if verified.strip() and not _answer_payload_needs_retry(parsed)
+                else candidate
+            )
         except Exception as e:
             logger.warning(f"Verification failed, keeping candidate: {e}")
             if trace is not None:
