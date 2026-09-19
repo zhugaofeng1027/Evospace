@@ -19,9 +19,21 @@ self-evolution path.
   framework-figure utilities retained for the cluster method.
   - `scripts/transfer/`: the unified `transfer.py` entry point, frozen
     cross-backbone protocols, and provider-free cross-dataset manifests.
+  - `scripts/prepare_scaffold_evolution_manifest.py`,
+    `scripts/run_scaffold_evolution.py`, and
+    `scripts/analyze_scaffold_evolution.py`: provider-free Scaffold-route
+    registry, four-arm causal protocol, and paired future-query analysis.
+  - `scripts/merge_scaffold_route_scores.py`: strict qid-aligned adapter for
+    converting frozen per-route evaluator outputs into the protocol table.
 - `tests/`: focused cluster, cache, logging, and provenance tests.
 - `docs/`: evaluation contract and cluster method design.
 - `paper_drafts/cluster_self_evolution/`: framework-figure notes.
+- `docs/scaffold_evolution_protocol.md`: route schema, temporal split, and
+  promotion/rollback contract for true Scaffold evolution, including registry
+  checkpoint/resume semantics.
+- `evolvemem/scaffold_actions.py`: scope-aware adapter that reuses native
+  `ActionCandidate`, `RetrievalConfig`, `ExtractionConfig`, and memory-ledger
+  operation vocabularies for Scaffold routes.
 
 Local datasets, embedding models, credentials, virtual environments, generated
 runs, and figures are excluded by `.gitignore`. They are not part of the source
