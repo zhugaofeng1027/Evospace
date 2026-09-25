@@ -14,6 +14,14 @@ from evolvemem.benchmarks import LoCoMoAdapter
 class PreviewDone(BaseException):
  def __init__(self,data):self.data=data
 
+def runtime_model_binding(ctx):
+ return {'model':str(getattr(ctx,'model','qwen3.6-flash')),'base_url':ctx.base_url,'seed':ctx.seed,'temperature':0.0,'thinking':False,'verification_max_tokens':256}
+
+def evaluation_worker_count(ctx):
+ try:value=int(getattr(ctx,'concurrency',16))
+ except (TypeError,ValueError):value=16
+ return max(1,min(64,value))
+
 class PreviewEngine(FrozenIntentEngine):
  def _generate_answer(self,question,retrieved,category,qa=None,trace=None,stage='answer_generation'):
   if stage!='answer_generation':raise RuntimeError('preview cannot model reflection')
@@ -41,7 +49,7 @@ def preview_signature(index,q,cfg,embed,model_binding):
 
 def evaluate(ctx,label,mem,qa,baseline=None):
  d=ctx.out/label;d.mkdir(parents=True,exist_ok=True);path=d/'query_results.jsonl'
- binding={'model':'qwen3.6-flash','base_url':ctx.base_url,'seed':ctx.seed,'temperature':0.,'thinking':False,'verification_max_tokens':256}
+ binding=runtime_model_binding(ctx)
  identity=digest({'mem':mem,'qa':qa,'config':ctx.cfg,'seed':ctx.seed,'baseline':baseline})
  completed=d/'completed.json'
  if completed.exists():
@@ -68,13 +76,13 @@ def evaluate(ctx,label,mem,qa,baseline=None):
   row=ctx.serialize(engine._evaluate_qa(index,[q],RetrievalConfig(**ctx.cfg),True)[0],label,ctx.cfg_id)
   if row_signature(row,binding)!=signature:raise RuntimeError('runtime input signature differs from zero-API preview')
   row['table4_lineage']={'type':'fresh','phase':label,'signature':signature};return row
- pool=ThreadPoolExecutor(max_workers=256);futures=[pool.submit(work,p) for p in changed]
+ workers=evaluation_worker_count(ctx);pool=ThreadPoolExecutor(max_workers=workers);futures=[pool.submit(work,p) for p in changed]
  try:
   with (d/'fresh_rows.jsonl').open('a') as f:
    for i,future in enumerate(as_completed(futures),1):
     row=future.result();f.write(json.dumps(row,ensure_ascii=False)+'\n');f.flush();os.fsync(f.fileno());combined[row['qid']]=row
     if i%25==0 or i==len(changed):
-     u=summarize_usage(d);hit=u['input_token_cache_hit'];print(f'{label}: QA fresh={i}/{len(changed)} result_rows={len(combined)}/{len(qa)} workers=256 input_token_cache_hit={hit:.2%}' if hit is not None else f'{label}: QA fresh={i}/{len(changed)} cache=N/A',flush=True)
+     u=summarize_usage(d);hit=u['input_token_cache_hit'];print(f'{label}: QA fresh={i}/{len(changed)} result_rows={len(combined)}/{len(qa)} workers={workers} input_token_cache_hit={hit:.2%}' if hit is not None else f'{label}: QA fresh={i}/{len(changed)} cache=N/A',flush=True)
  except BaseException:
   STOP.set()
   for f in futures:f.cancel()

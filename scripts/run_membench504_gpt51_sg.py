@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any
 
 
-ROOT = Path("/Users/zhugaofeng/project/EvolveMemory-cluster")
+ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 if str(ROOT / "scripts") not in sys.path:
@@ -84,6 +84,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--extraction-concurrency", type=int, default=32)
     parser.add_argument("--extraction-batch-size", type=int, default=8)
     parser.add_argument("--memory-rounds", type=int, default=3)
+    parser.add_argument("--resume-from-round", type=int, default=0)
+    parser.add_argument("--force-all-rounds", action="store_true")
     parser.add_argument(
         "--no-shadow",
         action="store_true",
@@ -195,6 +197,8 @@ def main() -> None:
         "extraction_concurrency": args.extraction_concurrency,
         "extraction_batch_size": args.extraction_batch_size,
         "memory_rounds": args.memory_rounds,
+        "resume_from_round": args.resume_from_round,
+        "force_all_rounds": args.force_all_rounds,
         "shadow_passes": not args.no_shadow,
         "comparison_protocol": (
             "same-round-no-change-shadow"
@@ -247,6 +251,8 @@ def main() -> None:
         key_file=key_file,
         reasoning_effort=args.reasoning_effort,
         use_shadow=not args.no_shadow,
+        resume_from_round=args.resume_from_round,
+        force_all_rounds=args.force_all_rounds,
     )
     status["dataset"] = "MemBench FirstAgent LowLevel-504"
     status["elapsed_seconds_wrapper"] = time.time() - started

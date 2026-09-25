@@ -144,11 +144,20 @@ def memory_phase(
     key_file: Path,
     reasoning_effort: str | None,
     use_shadow: bool = True,
+    resume_from_round: int = 0,
+    force_all_rounds: bool = False,
 ) -> dict:
     phase_out = OUT / f"seed_{seed}" / "memory_evolution"
     status_path = phase_out / "status.json"
+    if (resume_from_round or force_all_rounds) and use_shadow:
+        raise ValueError("Explicit continuation currently supports no-shadow runs only")
+    if not 0 <= resume_from_round <= max_memory_rounds:
+        raise ValueError("resume_from_round must be within the requested round budget")
     if status_path.exists():
-        return json.loads(status_path.read_text())
+        saved_status = json.loads(status_path.read_text())
+        finished = max((d["round"] for d in saved_status.get("decisions", [])), default=0)
+        if not resume_from_round or finished >= max_memory_rounds:
+            return saved_status
 
     memory_loop.OUT = phase_out
     memory_loop.SEED = seed
@@ -165,20 +174,35 @@ def memory_phase(
     all_qids = set(config_by_qid)
     memories = list(base_memories)
 
-    baseline_rows = memory_loop.evaluate(
-        arm="EvolveMem2",
-        round_id=0,
-        label="frozen_config_baseline",
-        memories=memories,
-        qa_items=qa_items,
-        configs=config_by_qid,
-        embedder=embedder,
-        concurrency=concurrency,
-        query_scoped=False,
-    )
-    rows = baseline_rows
+    if resume_from_round:
+        baseline_rows = memory_loop.load_jsonl(
+            phase_out / "EvolveMem2/round_0_frozen_config_baseline/query_results.jsonl"
+        )
+        decisions = [json.loads((phase_out / f"round_{r}_decision.json").read_text())
+                     for r in range(1, resume_from_round + 1)]
+        memories = json.loads((phase_out / f"round_{resume_from_round}_committed_memories.json").read_text())
+        promoted_round = max((d["round"] for d in decisions if d.get("sg_promoted")), default=0)
+        rows = (memory_loop.load_jsonl(
+            phase_out / "EvolveMem2" / f"round_{promoted_round}_candidate/query_results.jsonl"
+        ) if promoted_round else baseline_rows)
+        for name, loaded in (("baseline", baseline_rows), ("committed", rows)):
+            if len(loaded) != len(qa_items) or {str(r["qid"]) for r in loaded} != all_qids:
+                raise RuntimeError(f"Invalid {name} checkpoint: query set mismatch")
+    else:
+        baseline_rows = memory_loop.evaluate(
+            arm="EvolveMem2",
+            round_id=0,
+            label="frozen_config_baseline",
+            memories=memories,
+            qa_items=qa_items,
+            configs=config_by_qid,
+            embedder=embedder,
+            concurrency=concurrency,
+            query_scoped=False,
+        )
+        rows = baseline_rows
+        decisions = []
     sg_active = True
-    decisions = []
 
     def scoped_exposure_audit(
         candidate_rows: list[dict],
@@ -241,7 +265,11 @@ def memory_phase(
             "answer-in-context false-to-true exceeds true-to-false; "
             "non-target content/provenance context audit"
         ),
-        "stop_rule": "net gain < +0.01 or block-bootstrap 95% CI contains zero",
+        "stop_rule": ("disabled for explicitly requested continuation; admission unchanged"
+                      if force_all_rounds else
+                      "net gain < +0.01 or block-bootstrap 95% CI contains zero"),
+        "resume_from_round": resume_from_round,
+        "force_all_rounds": force_all_rounds,
         "cache_policy": (
             "provider prefix/KV cache allowed; no cross-pass local answer replay; "
             + ("every baseline, shadow, candidate, and no-op pass calls the API"
@@ -250,7 +278,7 @@ def memory_phase(
         ),
     })
 
-    for round_id in range(1, max_memory_rounds + 1):
+    for round_id in range(resume_from_round + 1, max_memory_rounds + 1):
         previous_rows = rows
         if not sg_active:
             if not use_shadow:
@@ -352,7 +380,7 @@ def memory_phase(
                 )
             )
             if not promoted or stop:
-                sg_active = False
+                sg_active = force_all_rounds
             decision = {
                 "round": round_id,
                 "comparison_protocol": "direct-candidate-minus-previous-committed",
@@ -368,6 +396,7 @@ def memory_phase(
                 "non_target_scoped_memory_exposure_audit": exposure_audit,
                 "target_answer_in_context_transitions": transitions,
                 "stop_for_small_or_uncertain_gain": stop,
+                "early_stop_overridden": force_all_rounds and (not promoted or stop),
                 "candidate_memory_count": len(candidate_memories),
                 "committed_memory_count": len(memories),
             }
