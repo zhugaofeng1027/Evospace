@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 
-ROOT = Path("/Users/zhugaofeng/project/EvolveMemory-cluster")
+ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "scripts"))
 os.environ.setdefault("OMP_NUM_THREADS", "1")
@@ -23,15 +23,9 @@ os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
 
 SOURCE = ROOT / "exp/ablation study/locomo/qwen3.6-flash/evolvemem_self_guided_targeting_four_arm"
 D_MANIFEST = ROOT / "exp/ablation study/locomo/qwen3.6-flash/evolvemem_arm_d_fresh_reeval/manifest.json"
-RR084 = Path(
-    "/Users/zhugaofeng/Documents/EvolveMem/.tmp/policy-card-core-20260826/"
-    "experiments/rr084_native_parity/native_full_20260821T060554Z"
-)
+RR084 = Path(os.environ.get("EVOSPACE_RR084", ROOT / "exp/rr084_native_parity/native_full_20260821T060554Z"))
 DATA = ROOT / "data/locomo10.json"
-MEMORIES = (
-    ROOT
-    / "data/Users/zhugaofeng/project/EvolveMemory-cluster/data/extracted_memories.json"
-)
+MEMORIES = ROOT / "data/extracted_memories.json"
 EMBED = ROOT / "model/embedding"
 OUT = ROOT / "exp/main result/locomo/qwen3.6-flash/evolvemem_main_table_multiseed"
 DEFAULT_SEEDS = (20260903, 20260904, 20260905)

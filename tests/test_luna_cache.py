@@ -11,6 +11,7 @@ from evolvemem.api_cache import APICacheTracker, make_tracked_llm_call
 
 
 class LunaCacheTests(unittest.TestCase):
+    @patch.dict("os.environ", {"QWEN_EXPLICIT_CACHE_PAD": "1"})
     def test_luna_requests_use_a_stable_explicit_prefix(self) -> None:
         captured: dict = {}
 

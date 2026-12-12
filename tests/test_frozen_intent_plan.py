@@ -1,7 +1,7 @@
 import sys,threading,unittest
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'scripts'))
-from frozen_intent_plan import FrozenIntentEngine,binding,digest
+from live_runtime.intent import FrozenIntentEngine,binding,digest
 class Tests(unittest.TestCase):
  def make(self):
   e=object.__new__(FrozenIntentEngine);e._plan_thread=threading.local();e._plan_thread.qid='q1';e.plan_seed=42;e.plan_config={'intent_max_subqs':2};e.plans={'q1':{'binding':binding('q1','question',2,42,e.plan_config),'queries':['question','detail'],'queries_hash':digest(['question','detail'])}};return e

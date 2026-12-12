@@ -15,7 +15,7 @@ from typing import Any
 from sentence_transformers import SentenceTransformer
 
 
-ROOT = Path("/Users/zhugaofeng/project/EvolveMemory-cluster")
+ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "scripts"))
 

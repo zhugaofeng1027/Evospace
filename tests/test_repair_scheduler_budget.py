@@ -2,7 +2,7 @@ import sys,unittest
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'scripts'))
-from repair_scheduler_budget import pack,plan,plan_under_attempt_cap,AttemptLedger
+from scripts.repair.repair_scheduler_budget import pack,plan,plan_under_attempt_cap,AttemptLedger
 
 def c(q,ss,score=1):return {'qid':q,'question':'Question '+q,'session_ids':ss,'score':score}
 class BudgetTests(unittest.TestCase):

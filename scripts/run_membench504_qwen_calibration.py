@@ -14,7 +14,7 @@ from collections import defaultdict
 from pathlib import Path
 
 
-ROOT = Path("/Users/zhugaofeng/project/EvolveMemory-cluster")
+ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "exp/membench504_qwen_calibration_k3"
 DATA = ROOT / "data/membench/lowlevel504/MemData"
 MEMORIES = ROOT / "data/membench/extracted_memories_lowlevel504.json"

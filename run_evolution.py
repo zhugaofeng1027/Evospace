@@ -12,6 +12,7 @@ Usage:
 """
 
 import argparse
+from functools import lru_cache
 import json
 import logging
 import os
@@ -24,17 +25,19 @@ API_KEY = os.environ.get("OPENAI_API_KEY", "")
 API_BASE = os.environ.get("OPENAI_API_BASE", "https://api.openai.com/v1")
 LLM_MODEL = os.environ.get("LLM_MODEL", "gpt-4o")
 
-if not API_KEY:
-    raise ValueError("Please set OPENAI_API_KEY environment variable")
 
-client = OpenAI(base_url=API_BASE, api_key=API_KEY)
+@lru_cache(maxsize=1)
+def _client():
+    if not API_KEY:
+        raise ValueError("Please set OPENAI_API_KEY environment variable")
+    return OpenAI(base_url=API_BASE, api_key=API_KEY)
 
 
 def llm_call(messages: list[dict], max_tokens: int = 4096, temperature: float = 0.1) -> str:
     """Universal LLM call function passed to all EvolveMem components."""
     for attempt in range(3):
         try:
-            r = client.chat.completions.create(
+            r = _client().chat.completions.create(
                 model=LLM_MODEL,
                 messages=messages,
                 max_completion_tokens=max_tokens,
@@ -107,6 +110,7 @@ def main():
         help="Resolved query observations between conservative split/merge checks",
     )
     args = parser.parse_args()
+    _client()  # Validate credentials after parsing, so --help remains offline.
 
     logging.basicConfig(
         level=logging.INFO if args.verbose else logging.WARNING,

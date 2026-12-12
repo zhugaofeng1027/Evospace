@@ -139,3 +139,10 @@ def test_membench_turns_receive_stable_unique_dialogue_ids():
         "D4:3",
         "D4:4",
     ]
+
+
+def test_accuracy_is_mcq_not_text_f1():
+    adapter = MemBenchAdapter()
+    qa = {'meta': {'extras': {'ground_truth': 'B', 'choices': {'A': 'wrong', 'B': 'correct'}}}}
+    assert adapter.score('B', 'correct', qa) == 1.0
+    assert adapter.score('A', 'correct', qa) == 0.0

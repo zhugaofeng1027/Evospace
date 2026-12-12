@@ -1,6 +1,6 @@
-# EvolveMem Scope Routing: Evaluation Protocol Contract
+# Cluster baseline: scope routing and evaluation
 
-Status: preregistration draft, 2026-08-24
+Scope: historical cluster experiments only. For EvoSpace route evaluation, use the [offline](scaffold_evolution_protocol.md) or [live](scaffold_live_protocol.md) protocol.
 
 ## 1. Purpose
 
@@ -128,31 +128,3 @@ To prevent accidental leakage, router features are registered in two layers:
 - Gold-based accept/reject result and cluster/action posterior updates derived from it.
 
 Protocol A uses `O + G` after feedback is revealed. Protocol B uses `O` only on held-out conversations. Every feature table must contain `available_at_round` and `requires_current_query_gold` metadata.
-
-## 7. Existing Result Ownership
-
-| Existing result | Protocol/status | Permitted use |
-|---|---|---|
-| RR084 Global best F1 ≈ 0.5009 | Protocol A | Global baseline on the 300-query paired set |
-| RR084 Query-level best F1 ≈ 0.5811 | Protocol A | Query-level method on the same paired set |
-| RR084 Query − Global = +0.0802 | Protocol A | Scope-granularity headroom; not transfer evidence |
-| RR085 Query-level R3 F1 ≈ 0.6148 | Protocol A | Full 1,986-query transductive result |
-| Cluster × action-family matrix | Retrospective offline analysis | Scope discovery, action-prior construction, and Figure 1; not an end-to-end router score |
-| Global bundle heterogeneity contrasts | Retrospective paired intervention analysis | Evidence of interference/treatment heterogeneity |
-| Predicted-cluster end-to-end F1 | Not yet measured | Required before making deployability or transfer claims |
-
-## 8. Leakage and Integrity Checklist
-
-Before accepting any table row, verify:
-
-1. Conversation IDs are disjoint where transfer is claimed.
-2. The router feature manifest contains no reference, F1, exact match, best round, future action, or future answer unless Protocol A timing explicitly permits it.
-3. Cluster discovery, effect matrices, calibration thresholds, and top-m priors were fit only on permitted history.
-4. The held-out final-answer ledger was committed before scoring in Protocol B.
-5. Oracle labels and retrospective cluster assignments are stored in analysis-only files and never joined into router inputs.
-6. All methods share the same action space, answer model, memory snapshot, initial retrieval configuration, round cap, and action-count constraint unless an ablation explicitly changes one.
-7. Calls/tokens and failed API calls are reported under the same accounting rule.
-
-## 9. Paper Claim Boundary
-
-Protocol A supports the claim that query-local adaptation has substantial headroom over global adaptation under matched gold feedback. Protocol B is required for the stronger claim that learned treatment-response scopes are reusable and transferable. Until Protocol B predicted-cluster results exist, the cluster method remains a supported mechanism hypothesis with retrospective evidence, not a demonstrated deployable router.

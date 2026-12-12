@@ -23,7 +23,7 @@ from run_benchmark import _merge_samples_for_evolution
 from no_shadow_protocol import should_promote_without_shadow
 
 
-ROOT = Path("/Users/zhugaofeng/project/EvolveMemory-cluster")
+ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_OUT = ROOT / "exp/main result/locomo/qwen3.6-flash/evolvemem2_full_system_multiseed"
 OUT = DEFAULT_OUT
 BASE_MEMORIES = memory_loop.MEMORIES

@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any
 
 
-ROOT = Path("/Users/zhugaofeng/project/EvolveMemory-cluster")
+ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "scripts"))
 os.environ.setdefault("OMP_NUM_THREADS", "1")

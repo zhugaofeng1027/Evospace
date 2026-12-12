@@ -1,8 +1,8 @@
 import sys,unittest,threading
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'scripts'))
-from guided_safety import decide,lower_bound
-from repair_scheduler_budget import AttemptLedger
+from scripts.repair.guided_safety import decide,lower_bound
+from scripts.repair.repair_scheduler_budget import AttemptLedger
 class Tests(unittest.TestCase):
  def test_boundaries(self):
   self.assertEqual(decide(-.005,1),'PASS');self.assertEqual(decide(-.01,1),'REPEAT_ONCE');self.assertEqual(decide(-.01001,1),'FAIL');self.assertEqual(decide(-.006,2),'FAIL')

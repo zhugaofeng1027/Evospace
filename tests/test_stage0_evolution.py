@@ -72,10 +72,6 @@ class _GuardrailEngine(_Engine):
         return results
 
 
-@unittest.skip(
-    "EVOL-3 quarantine: this snapshot test targets the retired run_id/resume/"
-    "_locked_answer_model_dict interface and is excluded from EVOL-5 P0 CI."
-)
 class Stage0EvolutionIntegrationTests(unittest.TestCase):
     def _engine(
         self,

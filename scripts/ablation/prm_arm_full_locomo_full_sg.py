@@ -38,7 +38,6 @@ from typing import Any
 os.environ.setdefault("OMP_NUM_THREADS", "1")
 os.environ.setdefault("MKL_NUM_THREADS", "1")
 os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
-os.environ.setdefault("QWEN_EXPLICIT_CACHE_PAD", "0")
 
 SOURCE_ROOT = Path(__file__).resolve().parents[2]
 SCRIPTS = SOURCE_ROOT / "scripts"
@@ -46,7 +45,6 @@ sys.path[:0] = [
     str(SOURCE_ROOT),
     str(SCRIPTS),
     str(SCRIPTS / "ablation"),
-    str(SCRIPTS / "coevo_qa300"),
 ]
 
 ARMS: dict[str, tuple[str, ...]] = {
@@ -828,7 +826,7 @@ def arm_manifest(
         "code_sha256": {
             "runner": runtime.sha256(Path(__file__).resolve()),
             "base_runner": runtime.sha256(Path(__file__).with_name("experience_full_locomo_base.py")),
-            "evaluation": runtime.sha256(SCRIPTS / "table4_qa300/evaluate.py"),
+            "evaluation": runtime.sha256(SCRIPTS / "live_runtime/evaluate.py"),
             "scaffold_actions": runtime.sha256(SOURCE_ROOT / "evolvemem/scaffold_actions.py"),
             "cluster_sg": runtime.sha256(SCRIPTS / "run_frozen_memory_mechanism_ablation.py"),
         },
@@ -1400,6 +1398,7 @@ def parser() -> argparse.ArgumentParser:
 
 
 def main() -> None:
+    os.environ.setdefault("QWEN_EXPLICIT_CACHE_PAD", "0")
     args = parser().parse_args()
     if not 1 <= int(args.concurrency) <= 64:
         raise ValueError("--concurrency must be in [1, 64]")

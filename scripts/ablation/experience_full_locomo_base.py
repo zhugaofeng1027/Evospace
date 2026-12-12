@@ -28,15 +28,11 @@ from typing import Any
 os.environ.setdefault("OMP_NUM_THREADS", "1")
 os.environ.setdefault("MKL_NUM_THREADS", "1")
 os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
-# vLLM already performs native prefix caching.  The upstream Qwen helper's
-# synthetic cache anchor creates a second system message, which Qwen3.5's chat
-# template rejects.  Keep native prefix caching but do not inject that anchor.
-os.environ.setdefault("QWEN_EXPLICIT_CACHE_PAD", "0")
 
 SOURCE_ROOT = Path(__file__).resolve().parents[2]
 PACKAGE_ROOT = SOURCE_ROOT.parent
 SCRIPTS = SOURCE_ROOT / "scripts"
-sys.path[:0] = [str(SOURCE_ROOT), str(SCRIPTS), str(SCRIPTS / "coevo_qa300")]
+sys.path[:0] = [str(SOURCE_ROOT), str(SCRIPTS)]
 
 reference = None
 memory_runtime = None
@@ -64,10 +60,10 @@ def load_runtime_modules() -> None:
     global reference, memory_runtime, quick, summarize_usage
     if reference is not None:
         return
-    import run_experience_setting_arms as reference_module
+    from live_runtime import diagnostics as reference_module
     import run_frozen_memory_mechanism_ablation as memory_runtime_module
-    import run_quick_a1_a3 as quick_module
-    from table4_qa300.components import summarize_usage as summarize_usage_function
+    from live_runtime import phases as quick_module
+    from live_runtime.components import summarize_usage as summarize_usage_function
     reference = reference_module
     memory_runtime = memory_runtime_module
     quick = quick_module
@@ -481,8 +477,8 @@ def run(args: argparse.Namespace) -> None:
             },
             "code_sha256": {
                 "runner": sha256(Path(__file__).resolve()),
-                "evaluation": sha256(SCRIPTS / "table4_qa300/evaluate.py"),
-                "evaluation_context": sha256(SCRIPTS / "run_table4_qa300.py"),
+                "evaluation": sha256(SCRIPTS / "live_runtime/evaluate.py"),
+                "evaluation_context": sha256(SCRIPTS / "live_runtime/context.py"),
                 "memory_runtime": sha256(SCRIPTS / "run_frozen_memory_mechanism_ablation.py"),
                 "api_transport": sha256(SOURCE_ROOT / "evolvemem/api_cache.py"),
             },
@@ -722,6 +718,10 @@ def parser() -> argparse.ArgumentParser:
 
 
 def main() -> None:
+    # vLLM already performs native prefix caching.  The upstream Qwen helper's
+    # synthetic cache anchor creates a second system message, which Qwen3.5's chat
+    # template rejects.  Keep native prefix caching but do not inject that anchor.
+    os.environ.setdefault("QWEN_EXPLICIT_CACHE_PAD", "0")
     args = parser().parse_args()
     if args.command == "preflight":
         preflight(args)

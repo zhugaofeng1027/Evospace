@@ -3,57 +3,24 @@
 from __future__ import annotations
 import argparse
 import csv
-import hashlib
-import io
 import json
 import logging
-import os
 from pathlib import Path
 import shutil
 import sys
-import tarfile
 import threading
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / 'scripts')]
+from scripts.transfer.bundle_inputs import collect_round_settings, digest, dump, write_bundle
+
 SOURCE = ROOT / 'exp/main result/membench/qwen3.6-flash/lowlevel504/membench_lowlevel504_qwen_evolvemem2_rollout1/native_config_loop'
 DATA = ROOT / 'data/membench/lowlevel504/MemData'
 MEMORY = ROOT / 'data/membench/extracted_memories_lowlevel504.json'
 GROUPS = {'Recall': {'simple', 'knowledge_update'},
           'Reasoning': {'comparative', 'aggregative', 'conditional'},
           'Robustness': {'post_processing', 'noisy'}}
-
-
-def digest(path):
-    h = hashlib.sha256()
-    with Path(path).open('rb') as f:
-        for block in iter(lambda: f.read(1048576), b''): h.update(block)
-    return h.hexdigest()
-
-
-def dump(path, value):
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temp = path.with_suffix(path.suffix + '.tmp')
-    temp.write_text(json.dumps(value, ensure_ascii=False, indent=2, default=str) + '\n')
-    temp.replace(path)
-
-
-def collect_round_settings(source):
-    settings = []
-    for r in range(8):
-        path = source / f'round_{r}.json'
-        row = json.loads(path.read_text())
-        assert row['round'] == r
-        config = row['evaluated_config']
-        assert isinstance(config, dict) and config
-        assert config.get('answer_model') is None and not config.get('answer_model_ensemble')
-        settings.append({'round': r, 'config': config,
-                         'source_promotion': row['promotion_label'],
-                         'source_qwen_accuracy': row['f1'],
-                         'source_sha256': digest(path)})
-    return settings
 
 
 def metrics(rows):
@@ -68,55 +35,42 @@ def metrics(rows):
     return result
 
 
-def package(out):
+def package(out, secret):
     """Include complete run data and inputs; model/runtime are recorded dependencies."""
-    files = {f: str(f.relative_to(ROOT)) for f in out.rglob('*') if f.is_file() and f.name != 'run.log'}
+    files = {f for f in out.rglob('*') if f.is_file() and f.name != 'run.log'}
     for base in [ROOT / 'data/membench/lowlevel504', ROOT / 'evolvemem']:
         for f in base.rglob('*'):
             if f.is_file() and '__pycache__' not in f.parts:
                 if base.name == 'evolvemem' and f.suffix != '.py': continue
-                files[f] = str(f.relative_to(ROOT))
-    for f in [MEMORY, ROOT / 'run_benchmark.py', ROOT / 'pyproject.toml', ROOT / 'requirements.txt',
+                files.add(f)
+    for f in [ROOT / 'scripts/transfer/bundle_inputs.py', MEMORY, ROOT / 'run_benchmark.py', ROOT / 'pyproject.toml', ROOT / 'requirements.txt',
               ROOT / 'AGENTS.md', ROOT / 'tests/test_qwen_round_transfer.py']:
-        files[f] = str(f.relative_to(ROOT))
-    for f in (out / 'code').rglob('*.py'): files[f] = str(f.relative_to(ROOT))
+        files.add(f)
     # Snapshot the live log before packaging so hash verification is stable.
     if (out / 'run.log').exists():
         shutil.copyfile(out / 'run.log', out / 'completed_run.log')
-        files[out / 'completed_run.log'] = str((out / 'completed_run.log').relative_to(ROOT))
-    forbidden = {'gpt_key.yaml', 'openai_key.yaml', '.env', '.env.local'}
-    assert not any(f.name in forbidden for f in files)
-    records = {name: {'bytes': f.stat().st_size, 'sha256': digest(f)} for f, name in files.items()}
-    archive = ROOT / 'artifacts/experiment_bundles' / (out.name + '_ALL_DATA.tar.xz')
-    archive.parent.mkdir(parents=True, exist_ok=True)
-    with tarfile.open(archive, 'w:xz', preset=6) as t:
-        for f, name in sorted(files.items()): t.add(f, arcname=name, recursive=False)
-        for name, value in [('BUNDLE_MANIFEST.json', json.dumps(records, indent=2).encode()),
-                            ('SHA256SUMS.txt', ''.join(f"{r['sha256']}  {n}\n" for n,r in records.items()).encode())]:
-            info = tarfile.TarInfo(name); info.size = len(value); t.addfile(info, io.BytesIO(value))
-    with tarfile.open(archive) as t:
-        for name, rec in records.items():
-            assert hashlib.sha256(t.extractfile(name).read()).hexdigest() == rec['sha256'], name
-    assert archive.stat().st_size <= 100_000_000, 'Complete bundle exceeds 100 MB; no files omitted.'
-    dump(out / 'bundle_result.json', {'archive': str(archive), 'bytes': archive.stat().st_size,
-                                    'sha256': digest(archive), 'integrity_verified': True})
-    return archive
+        files.add(out / 'completed_run.log')
+    return write_bundle(files, ROOT, out, secret)
 
 
 def main():
     parser = argparse.ArgumentParser()
+    parser.add_argument('--source', type=Path, default=SOURCE, help='Directory containing round_0.json through round_7.json')
     parser.add_argument('--output-dir', type=Path, required=True)
     parser.add_argument('--concurrency', type=int, default=8)
     parser.add_argument('--prepare-only', action='store_true')
     args = parser.parse_args()
+    source = args.source.resolve()
     out = args.output_dir.resolve()
+    if not args.prepare_only and (out == ROOT or ROOT not in out.parents):
+        parser.error('Use a dedicated output directory under the checkout for bundling.')
     out.mkdir(parents=True, exist_ok=True)
-    settings = collect_round_settings(SOURCE)
+    settings = collect_round_settings(source)
     for s in settings:
         dst = out / 'configs' / f"round_{s['round']}.json"
         if dst.exists(): assert json.loads(dst.read_text()) == s
         else: dump(dst, s)
-        src = SOURCE / f"round_{s['round']}.json"
+        src = source / f"round_{s['round']}.json"
         dest = out / 'source' / src.name; dest.parent.mkdir(exist_ok=True)
         if dest.exists(): assert digest(src) == digest(dest)
         else: shutil.copy2(src, dest)
@@ -175,7 +129,7 @@ def main():
     assert len(samples) == len(qa) == 504 and len(memories) == 91190
     dump(out / 'qa_inputs.json', qa)
     dump(out / 'manifest.json', {
-        'model': 'gpt-5.1', 'seed': 20260915, 'source': str(SOURCE),
+        'model': 'gpt-5.1', 'seed': 20260915, 'source': str(source),
         'config_field': 'evaluated_config', 'rounds': list(range(8)),
         'memory': str(MEMORY), 'memory_sha256': digest(MEMORY),
         'memory_count': len(memories), 'queries_per_round': 504,
@@ -194,7 +148,7 @@ def main():
         'Runtime: project .venv; dependencies recorded in pyproject.toml/requirements.txt.\n'
         'External dependencies: local model/embedding weights (hashes in manifest), gpt_key.yaml credentials (excluded).\n'
         'Place bundled code/*.py into project scripts/ to reproduce.\n'
-        'Run: .venv/bin/python scripts/evaluate_qwen_rounds_with_gpt51.py --output-dir '+str(out)+' --concurrency 8\n')
+        'Run: .venv/bin/python scripts/evaluate_qwen_rounds_with_gpt51.py --source "'+str(out / 'source')+'" --output-dir outputs/new-replay --concurrency '+str(args.concurrency)+'\n')
     memory_loop.OUT = out / 'evaluations'
     memory_loop.SEED = evaluator.SEED = 20260915
     memory_loop.MODEL = evaluator.MODEL = 'gpt-5.1'
@@ -225,7 +179,7 @@ def main():
     with (out/'round_metrics.csv').open('w', newline='') as f:
         writer=csv.DictWriter(f,fieldnames=list(results[0]));writer.writeheader();writer.writerows(results)
     dump(out/'status.json', {'status': 'COMPLETE', 'completed_rounds': list(range(8)), 'results': results})
-    print('VERIFIED_BUNDLE', package(out), flush=True)
+    print('VERIFIED_BUNDLE', package(out, secret), flush=True)
 
 
 if __name__ == '__main__':

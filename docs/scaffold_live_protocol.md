@@ -1,4 +1,4 @@
-## Live Scaffold D/F9 protocol
+# EvoSpace: live Scaffold D/F9 protocol
 
 `scripts/run_scaffold_evolution_live.py` is the online counterpart of the
 provider-free `scripts/run_scaffold_evolution.py`.  It calls the qualified
@@ -26,8 +26,8 @@ native actions to all three scopes.
   action passes the validation gate.
 - **F9 (Full-9):** all nine routes are active at R0.
 
-Both arms see the same nine candidates and may evaluate exactly one action per
-round.  `rounds=8` means R0 plus seven actions (R1--R7).  Within each seed, D
+Both arms share the nine-route registry. Eligibility depends on the arm and
+rejection history (see below); at most one action is evaluated per round.  `rounds=8` means R0 plus seven actions (R1--R7).  Within each seed, D
 and F9 fork byte-identical R0 rows, theta, and M0.
 
 ### Scope execution
@@ -93,7 +93,12 @@ embedding model or contacting the provider, the runner requires valid
 `completed.json`, `REPORT.json`, and `status.json` markers whose status is
 terminal.  Missing, invalid, or running markers abort the launch.
 
-Provider-free preflight:
+The external package must contain `inputs/locomo_qa.json` (1,986 questions),
+`inputs/locomo_sessions.json` (272 sessions) and `memory/M0.json` (5,149
+memories). Set `OPENAI_API_KEY` and `OPENAI_API_BASE` for a live run. The
+provider must also support the model-list check. Use a separate output root
+for each protocol. The following preflight checks the package and route
+bindings without making provider calls:
 
 ```bash
 python scripts/run_scaffold_evolution_live.py preflight \

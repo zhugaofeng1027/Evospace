@@ -23,7 +23,7 @@ def test_f9_only_arm_selection_is_supported() -> None:
 
 
 def test_table4_runtime_binding_uses_selected_model() -> None:
-    from table4_qa300 import evaluate as evaluation
+    from live_runtime import evaluate as evaluation
 
     runtime_model_binding = getattr(evaluation, "runtime_model_binding", None)
     assert callable(runtime_model_binding), "evaluation must bind artifacts to the selected model"
@@ -43,7 +43,7 @@ def test_table4_runtime_binding_uses_selected_model() -> None:
 
 
 def test_table4_worker_count_honors_runtime_concurrency() -> None:
-    from table4_qa300 import evaluate as evaluation
+    from live_runtime import evaluate as evaluation
 
     evaluation_worker_count = getattr(evaluation, "evaluation_worker_count", None)
     assert callable(evaluation_worker_count), "evaluation must honor the configured concurrency"

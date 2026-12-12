@@ -32,7 +32,6 @@ from typing import Any
 os.environ.setdefault("OMP_NUM_THREADS", "1")
 os.environ.setdefault("MKL_NUM_THREADS", "1")
 os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
-os.environ.setdefault("QWEN_EXPLICIT_CACHE_PAD", "0")
 
 SOURCE_ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = SOURCE_ROOT / "scripts"
@@ -40,7 +39,6 @@ sys.path[:0] = [
     str(SOURCE_ROOT),
     str(SCRIPTS),
     str(SCRIPTS / "ablation"),
-    str(SCRIPTS / "coevo_qa300"),
 ]
 
 from evolvemem.cluster_candidates import ActionCandidate
@@ -1733,6 +1731,7 @@ def parser() -> argparse.ArgumentParser:
 
 
 def main() -> None:
+    os.environ.setdefault("QWEN_EXPLICIT_CACHE_PAD", "0")
     args = parser().parse_args()
     parse_arm_order(args.arms)
     if not 2 <= int(args.rounds) <= 8:

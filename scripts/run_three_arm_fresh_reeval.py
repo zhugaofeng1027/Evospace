@@ -12,7 +12,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
-ROOT = Path('/Users/zhugaofeng/project/EvolveMemory-cluster')
+ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 os.environ.setdefault('OMP_NUM_THREADS', '1')
 os.environ.setdefault('MKL_NUM_THREADS', '1')
@@ -33,9 +33,9 @@ from evolvemem.evolution import EvolutionConfig, EvolutionEngine
 from evolvemem.multi_retriever import MultiViewIndex, RetrievalConfig
 from run_benchmark import _load_key_config, _merge_samples_for_evolution
 
-RR084 = Path('/Users/zhugaofeng/Documents/EvolveMem/.tmp/policy-card-core-20260826/experiments/rr084_native_parity/native_full_20260821T060554Z')
+RR084 = Path(os.environ.get("EVOSPACE_RR084", ROOT / "exp/rr084_native_parity/native_full_20260821T060554Z"))
 RR085 = ROOT / 'exp/baseline/locomo/qwen3.6-flash/evolvemem_query_level/native_full_20260821T070720Z'
-MEMORIES = ROOT / 'data/Users/zhugaofeng/project/EvolveMemory-cluster/data/extracted_memories.json'
+MEMORIES = ROOT / 'data/extracted_memories.json'
 DATA = ROOT / 'data/locomo10.json'
 EMBED = ROOT / 'model/embedding'
 OUT = ROOT / 'exp/ablation study/locomo/qwen3.6-flash/evolvemem_three_arm_fresh_reeval'

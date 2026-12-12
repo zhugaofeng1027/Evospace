@@ -48,7 +48,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 
-ROOT = Path("/Users/zhugaofeng/project/EvolveMemory-cluster")
+ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "scripts"))
 os.environ.setdefault("OMP_NUM_THREADS", "1")
@@ -66,7 +66,7 @@ from sentence_transformers import SentenceTransformer
 
 
 DATA = ROOT / "data/locomo10.json"
-MEMORIES = ROOT / "data/Users/zhugaofeng/project/EvolveMemory-cluster/data/extracted_memories.json"
+MEMORIES = ROOT / "data/extracted_memories.json"
 BASELINE_ROOT = (
     ROOT
     / "exp/main result/locomo/qwen3.6-flash/evolvemem2_full_system_multiseed"

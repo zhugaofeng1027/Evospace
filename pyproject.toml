@@ -5,9 +5,13 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "evolvemem"
 version = "0.1.0"
-description = "Self-evolving memory architecture for LLM agents"
+description = "EvoSpace: harness and edit space evolution for memory-grounded QA"
 requires-python = ">=3.10"
 dependencies = ["numpy>=1.24"]
 
 [tool.setuptools.packages.find]
 include = ["evolvemem*"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]

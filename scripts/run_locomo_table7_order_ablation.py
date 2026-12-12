@@ -53,7 +53,7 @@ from run_benchmark import _load_key_config, _merge_samples_for_evolution
 
 
 DATA = ROOT / "data/locomo10.json"
-BASE_MEMORIES = ROOT / "data/Users/zhugaofeng/project/EvolveMemory-cluster/data/extracted_memories.json"
+BASE_MEMORIES = ROOT / "data/extracted_memories.json"
 EMBED = ROOT / "model/embedding"
 DEFAULT_OUT = ROOT / "experiments/table7_locomo_order_ablation"
 DEFAULT_MODEL = "qwen3.6-flash"

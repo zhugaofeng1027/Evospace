@@ -1,5 +1,7 @@
 # Transfer experiment entry points
 
+Table numbers below are historical experiment labels. All `exp/` paths are examples of local snapshots; supply your own matching inputs.
+
 `transfer.py` is the stable entry point for transfer experiments.  It keeps
 the old `scripts/run_cross_backbone_*.py` commands working, but makes the
 transfer protocol visible in the command itself and in each output manifest.
@@ -168,7 +170,7 @@ Do not report a Table-6 cell until the evaluator writes its own manifest with
 answer models, target qid/order hash, `n`, and complete per-QA results.
 
 Run the target-adapter-aware evaluator after the plan has been checked.  The
-commands below use the repository's available three-round SG terminal
+commands below use externally supplied three-round SG terminal
 snapshots; MemBench's third round is a no-op fresh pass, so its committed file
 is `round_2_committed_memories.json` while `--sg-rounds` remains 3:
 

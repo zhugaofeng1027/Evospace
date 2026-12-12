@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 
-ROOT = Path("/Users/zhugaofeng/project/EvolveMemory-cluster")
+ROOT = Path(__file__).resolve().parents[1]
 EXP = ROOT / "exp/main result/locomo/qwen3.6-flash/evolvemem_main_table_multiseed"
 SEEDS = (20260903, 20260904, 20260905)
 ARMS = ("A", "D", "D_SG_SCOPED")

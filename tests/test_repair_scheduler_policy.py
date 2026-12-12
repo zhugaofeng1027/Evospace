@@ -2,7 +2,7 @@ import importlib.util
 import sys
 import unittest
 from pathlib import Path
-p=Path(__file__).resolve().parents[1]/'scripts/repair_scheduler_policy.py'
+p=Path(__file__).resolve().parents[1]/'scripts/repair/repair_scheduler_policy.py'
 s=importlib.util.spec_from_file_location('repair_scheduler_policy',p);m=importlib.util.module_from_spec(s);sys.modules[s.name]=m;s.loader.exec_module(m)
 
 class SchedulerTests(unittest.TestCase):
