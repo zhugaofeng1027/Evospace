@@ -4,7 +4,7 @@ import time
 
 import numpy as np
 
-from evolvemem.multi_retriever import MultiViewIndex
+from evospace.multi_retriever import MultiViewIndex
 
 
 class NonReentrantEmbedder:

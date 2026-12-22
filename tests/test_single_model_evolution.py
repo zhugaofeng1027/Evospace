@@ -2,11 +2,11 @@ from __future__ import annotations
 
 import unittest
 
-from evolvemem.benchmarks.locomo import LoCoMoAdapter
-from evolvemem.diagnosis import DIAGNOSIS_PROMPT
-from evolvemem.evolution import EvolutionConfig, EvolutionEngine, evolved_config
-from evolvemem.evolution_cookbook import RECIPES_LOCOMO
-from evolvemem.multi_retriever import RetrievedMemory, RetrievalConfig
+from evospace.benchmarks.locomo import LoCoMoAdapter
+from evospace.diagnosis import DIAGNOSIS_PROMPT
+from evospace.evolution import EvolutionConfig, EvolutionEngine, evolved_config
+from evospace.evolution_cookbook import RECIPES_LOCOMO
+from evospace.multi_retriever import RetrievedMemory, RetrievalConfig
 
 
 class SingleModelEvolutionTests(unittest.TestCase):

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from evolvemem.self_guided_targeting import (
+from evospace.self_guided_targeting import (
     build_location_payload,
     build_session_catalog,
     locate_sessions,

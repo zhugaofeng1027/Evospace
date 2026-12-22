@@ -1,16 +1,19 @@
 [build-system]
-requires = ["setuptools"]
+requires = ["setuptools>=64"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "evolvemem"
+name = "evospace"
 version = "0.1.0"
 description = "EvoSpace: harness and edit space evolution for memory-grounded QA"
 requires-python = ">=3.10"
-dependencies = ["numpy>=1.24"]
+dynamic = ["dependencies"]
+
+[tool.setuptools.dynamic]
+dependencies = {file = ["requirements.txt"]}
 
 [tool.setuptools.packages.find]
-include = ["evolvemem*"]
+include = ["evospace*"]
 
 [tool.pytest.ini_options]
 pythonpath = ["."]

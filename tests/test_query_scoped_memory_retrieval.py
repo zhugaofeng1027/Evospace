@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from evolvemem.multi_retriever import MultiViewIndex
+from evospace.multi_retriever import MultiViewIndex
 
 
 def test_query_scoped_index_hides_other_queries_incremental_memories() -> None:

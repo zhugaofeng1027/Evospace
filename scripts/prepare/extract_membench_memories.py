@@ -15,10 +15,10 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from evolvemem.api_cache import APICacheTracker
-from evolvemem.benchmarks import MemBenchAdapter
-from evolvemem.extractor import ExtractionConfig, MemoryExtractor
-from run_benchmark import _load_key_config, _make_llm_call
+from evospace.api_cache import APICacheTracker
+from evospace.benchmarks import MemBenchAdapter
+from evospace.extractor import ExtractionConfig, MemoryExtractor
+from evospace.inputs import _load_key_config, _make_llm_call
 
 
 LOWLEVEL_CATEGORIES = [

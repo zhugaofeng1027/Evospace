@@ -1,4 +1,4 @@
-from evolvemem.extractor import ExtractionResult, MemoryExtractor
+from evospace.extractor import ExtractionResult, MemoryExtractor
 
 
 class RecordingExtractor(MemoryExtractor):

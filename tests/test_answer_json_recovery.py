@@ -1,12 +1,12 @@
 import unittest
 
-from evolvemem.evolution import (
+from evospace.evolution import (
     EvolutionConfig,
     EvolutionEngine,
     _answer_payload_needs_retry,
     _parse_answer_payload,
 )
-from evolvemem.multi_retriever import RetrievedMemory
+from evospace.multi_retriever import RetrievedMemory
 
 
 class AnswerJsonRecovery(unittest.TestCase):

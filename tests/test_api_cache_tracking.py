@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from types import SimpleNamespace
 
-from evolvemem.api_cache import APICacheTracker, make_tracked_llm_call
+from evospace.api_cache import APICacheTracker, make_tracked_llm_call
 
 
 def test_tracker_writes_live_ledger_and_summary(tmp_path) -> None:
@@ -100,7 +100,7 @@ def test_gpt_reasoning_effort_is_forwarded_and_audited(monkeypatch, tmp_path) ->
     call = make_tracked_llm_call({
         "api_key": "test",
         "base_url": "https://example.test/v1",
-        "model": "gpt-5.6-luna",
+        "model": "gpt-5.1",
         "reasoning_effort": "none",
     }, tracker=tracker)
 

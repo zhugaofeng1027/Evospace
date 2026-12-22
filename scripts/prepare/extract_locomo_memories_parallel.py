@@ -14,9 +14,9 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from evolvemem.benchmarks import LoCoMoAdapter
-from evolvemem.extractor import ExtractionConfig, MemoryExtractor
-from run_benchmark import _load_key_config, _make_llm_call, _merge_samples_for_evolution
+from evospace.benchmarks import LoCoMoAdapter
+from evospace.extractor import ExtractionConfig, MemoryExtractor
+from evospace.inputs import _load_key_config, _make_llm_call, _merge_samples_for_evolution
 
 
 def main() -> int:
@@ -25,6 +25,7 @@ def main() -> int:
     parser.add_argument("--key-file", type=Path, default=Path("openai_key.yaml"))
     parser.add_argument("--cache-dir", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--model", default="qwen3.6-flash")
     parser.add_argument("--workers", type=int, default=8)
     parser.add_argument("--window-size", type=int, default=80)
     args = parser.parse_args()
@@ -41,7 +42,7 @@ def main() -> int:
                 row = json.loads(line)
                 done[str(row["session_id"])] = list(row.get("memories") or [])
 
-    key = _load_key_config(str(args.key_file), None)
+    key = dict(_load_key_config(str(args.key_file)), model=args.model)
     llm = _make_llm_call(key)
     config = ExtractionConfig(window_size=max(20, int(args.window_size)))
     write_lock = threading.Lock()

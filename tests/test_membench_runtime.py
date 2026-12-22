@@ -1,8 +1,8 @@
-from evolvemem.evolution import (
+from evospace.evolution import (
     _build_membench_indices,
     _normalize_membench_verified_answer,
 )
-from evolvemem.benchmarks.membench import MemBenchAdapter, _turns_from_session
+from evospace.benchmarks.membench import MemBenchAdapter, _turns_from_session
 
 
 def test_membench_indices_isolate_independent_samples():

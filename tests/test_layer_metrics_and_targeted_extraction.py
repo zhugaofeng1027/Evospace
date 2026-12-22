@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-from evolvemem.extractor import MemoryExtractor
-from evolvemem.layer_metrics import compute_layer_metrics, evidence_session_ids
+from evospace.extractor import MemoryExtractor
+from evospace.layer_metrics import compute_layer_metrics, evidence_session_ids
 
 
 def test_evidence_session_ids_supports_compound_locomo_evidence() -> None:

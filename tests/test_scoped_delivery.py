@@ -1,8 +1,8 @@
 import json
 import unittest
 
-from evolvemem.evolution import EvolutionConfig, EvolutionEngine
-from evolvemem.multi_retriever import MultiViewIndex, RetrievalConfig
+from evospace.evolution import EvolutionConfig, EvolutionEngine
+from evospace.multi_retriever import MultiViewIndex, RetrievalConfig
 
 
 class FixedPlannerEngine(EvolutionEngine):

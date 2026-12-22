@@ -5,11 +5,11 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from evolvemem.diagnosis import DiagnosisReport, QAResult
-from evolvemem.evolution import EvolutionConfig, EvolutionEngine
-from evolvemem.memory_ledger import MemoryLedger
-from evolvemem.meta_analysis import MetaPlan
-from evolvemem.multi_retriever import RetrievalConfig
+from evospace.diagnosis import DiagnosisReport, QAResult
+from evospace.evolution import EvolutionConfig, EvolutionEngine
+from evospace.memory_ledger import MemoryLedger
+from evospace.meta_analysis import MetaPlan
+from evospace.multi_retriever import RetrievalConfig
 
 
 class _Diagnostics:

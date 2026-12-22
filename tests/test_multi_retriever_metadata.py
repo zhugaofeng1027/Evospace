@@ -1,4 +1,4 @@
-from evolvemem.multi_retriever import MultiViewIndex
+from evospace.multi_retriever import MultiViewIndex
 
 
 def test_location_list_populates_each_structured_location():

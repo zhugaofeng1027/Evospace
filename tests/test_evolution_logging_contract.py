@@ -7,11 +7,11 @@ from dataclasses import asdict
 from pathlib import Path
 from types import SimpleNamespace
 
-from evolvemem.diagnosis import DiagnosisReport, QAResult
-from evolvemem.evolution import EvolutionConfig, EvolutionEngine
-from evolvemem.meta_analysis import MetaPlan
-from evolvemem.multi_retriever import RetrievalConfig
-from evolvemem.reporting import compact_result
+from evospace.diagnosis import DiagnosisReport, QAResult
+from evospace.evolution import EvolutionConfig, EvolutionEngine
+from evospace.meta_analysis import MetaPlan
+from evospace.multi_retriever import RetrievalConfig
+from evospace.reporting import compact_result
 
 
 class _TrajectoryDiagnostics:
@@ -177,7 +177,7 @@ class EvolutionLoggingContractTests(unittest.TestCase):
             self.assertEqual(row["retrieved_ids_sha256"], "retrieval-hash")
             self.assertEqual(row["context_sha256"], "context-hash")
 
-    def test_rr084_compact_output_reads_legacy_rounds(self):
+    def test_compact_output_reads_legacy_rounds(self):
         with tempfile.TemporaryDirectory() as tmp:
             results_dir = Path(tmp)
             round_dir = results_dir / "round_0"
