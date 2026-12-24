@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "evospace"
-version = "0.1.0"
-description = "EvoSpace: harness and edit space evolution for memory-grounded QA"
+version = "0.2.0"
+description = "EvoSpace: Co-Evolving Long-Term Memory Systems and Their Active Design Spaces"
 requires-python = ">=3.10"
 dynamic = ["dependencies"]
 

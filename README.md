@@ -1,50 +1,120 @@
 <h1 align="center">EvoSpace</h1>
-<h3 align="center">Co-Evolving the Harness and Edit Space for Memory-Grounded Question Answering</h3>
+<h3 align="center">Co-Evolving Long-Term Memory Systems and Their Active Design Spaces</h3>
 
-<p align="center"><i>When retrieval cannot find a fact, should the agent change how it searches or revisit the conversation?</i></p>
+<p align="center">
+  <i>Pure self-evolution of long-term memory architectures across Organization &amp; Access (<b>M</b>), Retrieval (<b>R</b>), and Utilization (<b>U</b>) with frozen open-weight 7B/8B backbones.</i>
+</p>
 
 <p align="center">
   <a href="#quick-start"><img src="https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&amp;logoColor=white" alt="Python 3.10+"></a>
-  <a href="#results"><img src="https://img.shields.io/badge/LoCoMo-65.19%20F1-0867ae" alt="LoCoMo: 65.19 F1"></a>
-  <a href="#results"><img src="https://img.shields.io/badge/MemBench-79.80%25%20Acc-008a70" alt="MemBench: 79.80% accuracy"></a>
+  <a href="#protocol"><img src="https://img.shields.io/badge/Protocol-Zero--Leakage%20split118-008a70" alt="Zero-Leakage split118"></a>
+  <a href="#method"><img src="https://img.shields.io/badge/Self--Evolution-Frozen%207B%2F8B-0867ae" alt="Pure 7B/8B Self-Evolution"></a>
 </p>
 
 <p align="center">
-  <a href="#quick-start">Quick Start</a> · <a href="#architecture">Architecture</a> ·
-  <a href="#results">Results</a> · <a href="#evolution">Evolution</a> ·
-  <a href="#transfer">Transfer</a> · <a href="#citation">Citation</a>
+  <a href="#overview">Overview</a> · <a href="#protocol">Zero-Leakage Protocol</a> ·
+  <a href="#method">Method &amp; Capabilities</a> · <a href="#arms">Experimental Arms</a> ·
+  <a href="#quick-start">Quick Start</a> · <a href="#results">Results</a> ·
+  <a href="#citation">Citation</a>
 </p>
 
-## 💡 Key Idea
+> **Note on Legacy Archive:** The earlier v1 two-stage pipeline is preserved permanently under git tag [`archive/v1-iclr`](../../tree/archive/v1-iclr). The `main` branch contains the clean, zero-leakage **EvoSpace v2** codebase.
 
-Suppose an agent remembers that Mina moved in June, but the stored summary leaves out **Rome**. Increasing the number of retrieved memories cannot recover a city that never made it into memory. The agent needs a different kind of edit: revisit the source conversation and recover the missing evidence.
+---
 
-**EvoSpace** distinguishes the **harness** (the memory, retrieval and prompting components that produce an answer) from the **edit space** (the changes the agent can make to those components). The answer model stays fixed throughout evolution.
+<a id="overview"></a>
+## Overview
 
-| Step | What the agent does |
-|:--|:--|
-| **Evaluate** | Record the retrieved evidence, prediction and score for each question. |
-| **Diagnose** | Inspect traces to distinguish missing evidence from retrieval and answering errors. |
-| **Edit** | Refine retrieval and prompts, then revisit source sessions for questions that still score zero. |
-| **Verify** | Compare the candidate with the current system and check that new evidence stays within its intended questions. |
+Self-evolving long-term memory systems face a **search-space paradox** under low supervision and finite evolution budgets: exposing all memory, retrieval, and utilization levers simultaneously overwhelms small open-weight backbones (`7B/8B`), causing noisy edits, high rollback rates, and poor generalization; conversely, fixing a narrow design space caps performance when dominant errors originate from missing memory organization or source access.
 
-## ✨ Highlights
+**EvoSpace** co-evolves both the **long-term memory system** $(M, R, U)$ and its **active design space** $\mathcal{E}_t \subseteq \mathcal{O}$:
 
-<table>
-<tr>
-<td align="center" width="25%"><b>+5.73 F1</b><br><sub>LoCoMo · Qwen3.6-Flash</sub></td>
-<td align="center" width="25%"><b>+7.72 F1</b><br><sub>LoCoMo · GPT-5.1</sub></td>
-<td align="center" width="25%"><b>+14.70 pp</b><br><sub>MemBench · Qwen3.6-Flash</sub></td>
-<td align="center" width="25%"><b>+10.32 pp</b><br><sub>MemBench · GPT-5.1</sub></td>
-</tr>
-</table>
+- **100% Pure 7B/8B Self-Evolution**: A single frozen open-weight backbone (`Qwen/Qwen2.5-7B-Instruct` or `meta-llama/Llama-3.1-8B-Instruct`) serves simultaneously as the runtime memory QA model and the meta-evolution engine (`DIAGNOSE`, `META-EVOLVE`, `EDIT`) — **zero weight updates** and **zero external stronger optimizer LLMs**.
+- **Unified Local Embeddings & Zero Re-Extraction**: All semantic indexing and consolidation use local `BAAI/bge-base-en-v1.5` (768-dim, L2-normalized). Base atomic memories (`M0`, version `v3_atomic_w20_natdate`) are extracted once per conversation and reused across all rounds and experimental arms.
+- **Strict Zero-Leakage Evaluation**: Single-conversation index isolation, strict `Train / Val / Held-out Test` separation aligned with `Memory-R1 split118`, zero dataset-specific prompt hardcoding, and zero test-time label feedback.
 
-Absolute gains over EvolveMem with the same answer model, calculated from the paper's main tables. No model weights are updated.
+---
+
+<a id="protocol"></a>
+## Strict Zero-Leakage Protocol
+
+EvoSpace v2 aligns directly with the **Memory-R1 `split118`** split on LoCoMo (excluding Category 5 adversarial questions):
+
+| Split | Conversations | QA Count | Role in EvoSpace |
+| :--- | :--- | ---: | :--- |
+| **`Train` ($\mathcal{D}_{\text{train}}$)** | `conv-26` (1 conversation) | 152 | Failure-trace mining and `DIAGNOSE` bottleneck attribution only |
+| **`Val` ($\mathcal{D}_{\text{val}}$)** | `conv-30` (1 conversation) | 81 | Dual-set anti-noise acceptance gating and best-checkpoint selection |
+| **`Held-out Test` ($\mathcal{D}_{\text{test}}$)** | `conv-41..50` (8 conversations) | 1,307 | Strictly sealed during evolution; evaluated once with the frozen configuration |
+
+- **Conversation-Level Index Isolation**: Each conversation maintains its own independent `MultiViewIndex`; no cross-conversation retrieval or per-question memory injection exists anywhere in the codebase.
+- **Pure Self-Evolution Verification**: Every run logs a phase-level token & model ledger (`run_manifest.json`) asserting `optimizer_model == backbone_model` across all non-judge calls and `0` memory extraction calls during evolution and frozen test inference once `M0` is cached.
+
+---
+
+<a id="method"></a>
+## Method: Symmetric `2 + 6` Capability Registry & Co-Evolution
+
+### 1. Dataset-Agnostic Memory Capability Registry ($\mathcal{O}$)
+
+EvoSpace starts from a minimal base design space $\mathcal{E}_0 = \{R_0, P_0\}$ and progressively unlocks orthogonal, dataset-agnostic capabilities across all three memory-system layers: **Organization & Access ($M$)**, **Retrieval ($R$)**, and **Utilization ($U$)**:
+
+| ID | Layer | Capability | Scope | Mechanism |
+| :--- | :---: | :--- | :---: | :--- |
+| **`R0`** | $R$ | `dense_budget` | $\mathcal{E}_0$ | Dense semantic retrieval budget (`semantic_top_k`, `max_context` $\le 30$). |
+| **`P0`** | $U$ | `base_style` | $\mathcal{E}_0$ | Base answering format (`concise`, `extractive_span`, `step_then_concise`). |
+| **`M1`** | $M$ | `memory_consolidation_linking` | $\mathcal{O}\setminus\mathcal{E}_0$ | **Deterministic zero-LLM** post-write memory consolidation: within-session BGE cosine deduplication (`1.0 / 0.92 / 0.88`, never merges across sessions), optional compact provenance prefix `[<timestamp> \| <persons>]`, and A-MEM 1-hop associative linking (same-session temporal + cross-session entity neighbors). |
+| **`M2`** | $M$ | `evidence_gated_source_lookup` | $\mathcal{O}\setminus\mathcal{E}_0$ | Read-time **label-free** hybrid evidence-gated source dialogue lookup: triggers on `(max_sim < thr)` OR L1 abstention OR conservative zero-evidence check (`thr ∈ {0.62, 0.66, 0.70}`, `strictness ∈ {conservative, balanced}`) to recover missed facts from raw session transcripts without overwriting valid L1 answers when no new evidence is found. |
+| **`R1`** | $R$ | `hybrid_multiview_rrf` | $\mathcal{O}\setminus\mathcal{E}_0$ | Dense-dominant multi-view hybrid retrieval (dense + BM25 lexical + optional structured view) with RRF or weighted fusion (dense-dominant default weights `1.5 / 0.8 / 0.4`, synced `semantic_top_k >= 20`, `max_context >= 20`) and optional MMR diversity reranking. |
+| **`R2`** | $R$ | `query_planning` | $\mathcal{O}\setminus\mathcal{E}_0$ | Multi-hop query decomposition / intent planning retrieving per sub-query and merging evidence. |
+| **`P1`** | $U$ | `reflective_prompt_rules` | $\mathcal{O}\setminus\mathcal{E}_0$ | Up to 6 concise, dataset-agnostic answering and reasoning rules (validated to reject retrieval-architecture jargon, meta-instruction prefixes, and vacuous punctuation directives). |
+| **`P2`** | $U$ | `answer_verification` | $\mathcal{O}\setminus\mathcal{E}_0$ | Second-pass self-verification checking draft answers against retrieved evidence (`conservative | strict`). |
+
+### 2. Progressive Co-Evolution Loop
+
+Each round $t \in \{1, \dots, T\}$ runs four frozen-backbone steps with atomic edits (`max_edits = 1`):
+
+1. **`DIAGNOSE` (`trace_miner.py`)**: Performs single/pair memory evidence-coverage attribution (`>= 0.75`) over $\mathcal{D}_{\text{train}}$ failures to estimate bottleneck shares $(p_M, p_R, p_U)$ across Organization/Access, Retrieval, and Utilization.
+2. **`META-EVOLVE` (Exploit-Before-Expand + Capability-Level Saturation)**:
+   - **Exploit-Before-Expand**: Exploits $\mathcal{E}_0$ first (including the `exploit_e0_basis` safeguard during R1–R2 so untried base capabilities are explored before the first expansion) and keeps exploiting after productive rounds.
+   - **Capability-Level Saturation**: Rolling back one capability does not prematurely skip untried orthogonal capabilities in the same layer; redirection to another layer triggers only when the dominant layer is exhausted or after consecutive same-layer expansions fail.
+3. **`EDIT` (Constrained Atomic Proposal)**: Proposes a single schema-validated edit inside $\mathcal{E}_t$ (with optional `priority_hint` pointing to the newly admitted capability), enforcing global state-signature deduplication and an anti-revert guard that prevents disabling a capability accepted in the immediately preceding round.
+4. **Dual-Set Anti-Noise Acceptance Gate**: Computes non-test sample-weighted $\text{DevF1}$ across $\mathcal{D}_{\text{train}}$ ($n=152$) and $\mathcal{D}_{\text{val}}$ ($n=81$). A candidate is accepted if and only if:
+   - Training regression guardrail holds: $\text{TrainF1}_{\text{cand}} \ge \text{TrainF1}_{\text{cur}} - 2.0\text{ pp}$;
+   - `M2` cost guardrail holds (when `enable_source_lookup=True`): validation escalation rate $\le 0.40$;
+   - At least one anti-noise positive gain condition holds:
+     1. `val_gain`: $\Delta\text{Val} \ge +0.80\text{ pp}$ and $\Delta\text{Dev} \ge 0.0\text{ pp}$; or
+     2. `dual_gain`: $\Delta\text{Val} \ge +0.50\text{ pp}$ and $\Delta\text{Train} \ge +0.50\text{ pp}$; or
+     3. `weighted_dev_gain`: $\Delta\text{Val} \ge 0.0\text{ pp}$ and $\Delta\text{Dev} \ge +0.80\text{ pp}$.
+
+---
+
+<a id="arms"></a>
+## 13 Controlled Experimental Arms
+
+All 13 arms share the exact same `2 + 6` capability registry, `M0` memory cache, and zero-leakage evaluation pipeline:
+
+| Group | Arm ID | Initial $\mathcal{E}_0$ | Registry Pool | Admission &amp; Hint Policy |
+| :--- | :--- | :--- | :--- | :--- |
+| **Main** | `dynamic_hint` | `{R0, P0}` | All 8 (`2+6`) | Full EvoSpace: Exploit-Before-Expand diagnostic admission + `priority_hint`. |
+| **2×2 Edit-Space Decoupling** | `dynamic_no_hint` | `{R0, P0}` | All 8 | Diagnostic admission with `priority_hint=None`. |
+| | `scheduled_hint` | `{R0, P0}` | All 8 | Fixed schedule `R1→P1→M1→M2→R2→P2` (R7 `keep`) with `priority_hint`. |
+| | `scheduled_no_hint` | `{R0, P0}` | All 8 | Fixed schedule `R1→P1→M1→M2→R2→P2` (R7 `keep`) without `priority_hint`. |
+| | `random` | `{R0, P0}` | All 8 | Budget-matched seeded random admission without diagnosis. |
+| **Space &amp; Baseline Controls** | `full` | All 8 | All 8 | All 8 capabilities unlocked from R1 (tests search-space paradox). |
+| | `limited` | `{R0, P0}` | `{R0, P0}` | Permanently locked to $\mathcal{E}_0$ (fixed narrow space control). |
+| | `gepa_prompt_only` | `{P0, P1}` | `{P0, P1}` | Reflective utilization-only evolution (`M=M0`, `R=R0` fixed). |
+| | `all_on` | All 8 | All 8 | Static all-capabilities-enabled control (zero evolution). |
+| **Component Ablations** | `wo_mlookup` | `{R0, P0}` | All except `M2` | Removes `M2` (pure write-time `M1 + R + U`, zero source lookup). |
+| | `wo_memory` | `{R0, P0}` | All except `M1, M2` | Removes both `M1` and `M2` (pure `R + U`). |
+| | `wo_prompt` | `{R0, P0}` | All except `P1, P2` | Removes utilization extensions `P1` and `P2`. |
+| | `wo_retrieval` | `{R0, P0}` | All except `R1, R2` | Removes retrieval extensions `R1` and `R2`. |
+
+---
 
 <a id="quick-start"></a>
-## 🚀 Quick Start
+## Quick Start
 
-### 1. Install
+### 1. Installation &amp; Offline Verification
 
 ```bash
 git clone https://github.com/zhugaofeng1027/Evospace.git
@@ -55,176 +125,159 @@ python -m pip install -e . pytest
 python -m pytest -q
 ```
 
-The tests run offline with small fixtures. The benchmark commands below use a chat completions endpoint and the [BGE base English encoder](https://huggingface.co/BAAI/bge-base-en-v1.5). Use Python 3.10+ on Linux or macOS.
+All unit tests run completely offline using deterministic fixtures (no GPU or API calls required).
 
-### 2. Configure the model
+### 2. Launch Local vLLM OpenAI-Compatible Server
 
-```bash
-export OPENAI_API_KEY="your-api-key"
-export OPENAI_API_BASE="https://your-provider.example/v1"
-```
-
-Choose an endpoint that serves the model passed to `--model`. A local `openai_key.yaml` containing `api_key` and `base_url` takes precedence over the environment. Use `--key-file` to select another provider.
-
-### 3. Prepare the data
-
-**[LoCoMo](https://github.com/snap-research/locomo)** · 10 conversations, 272 sessions and 1,986 questions.
+Serve either frozen open-weight backbone locally via `vllm`:
 
 ```bash
-mkdir -p data
-curl -fL https://raw.githubusercontent.com/snap-research/locomo/main/data/locomo10.json \
-  -o data/locomo10.json
-python scripts/prepare/extract_locomo_memories_parallel.py \
-  --data data/locomo10.json --cache-dir cache/locomo \
-  --output data/extracted_memories.json --model qwen3.6-flash
+# Backbone 1: Qwen2.5-7B-Instruct
+vllm serve Qwen/Qwen2.5-7B-Instruct \
+  --port 18302 --dtype bfloat16 --gpu-memory-utilization 0.85
+
+# Backbone 2: Llama-3.1-8B-Instruct
+vllm serve meta-llama/Llama-3.1-8B-Instruct \
+  --port 18303 --dtype bfloat16 --gpu-memory-utilization 0.85
 ```
 
-**[MemBench](https://github.com/import-myself/Membench)** · FirstAgent LowLevel-504, sampled from seven categories and two topics, with 36 examples per category–topic pair.
+Multiple vLLM replicas can be passed as a comma-separated list to `--backbone-url` for round-robin concurrency.
+
+### 3. Preflight &amp; Stage 0 Smoke Gate
 
 ```bash
-git clone https://github.com/import-myself/Membench.git data/membench/repo
-git -C data/membench/repo checkout f66d8d1028d3f68627d00f77a967b93fbb8694b6
-python scripts/prepare/build_membench_lowlevel504.py
-python scripts/prepare/extract_membench_memories.py --model qwen3.6-flash
+# Verify split118 counts (152 / 81 / 1,307, zero Cat 5), BGE-768 embedder, and JSON mode
+python run_evospace.py preflight \
+  --locomo-data data/locomo10.json \
+  --test-json data/locomo_test_clean_split118.json \
+  --backbone-model Qwen/Qwen2.5-7B-Instruct \
+  --backbone-url http://127.0.0.1:18302/v1 \
+  --embed-model BAAI/bge-base-en-v1.5
+
+# Run Stage 0 Smoke Gate (Gate 1 static ceiling probes + Gate 2 four-arm self-evolution)
+python run_evospace.py smoke-gate \
+  --locomo-data data/locomo10.json \
+  --test-json data/locomo_test_clean_split118.json \
+  --backbone-model Qwen/Qwen2.5-7B-Instruct \
+  --backbone-url http://127.0.0.1:18302/v1 \
+  --embed-model BAAI/bge-base-en-v1.5 \
+  --cache-dir cache/evospace_v2 \
+  --output-dir outputs/smoke_gate
 ```
 
-Both extraction scripts call the provider. If you already have a matching memory snapshot, skip extraction and pass `--base-memories PATH` to the runner. Reuse the same starting memories across backbones.
-
-### 4. Run EvoSpace
+### 4. Single-Arm Evolution &amp; Full Stage 1–3 Suite
 
 ```bash
-# Validate questions, memory ownership and settings without API calls
-python run_evospace.py locomo --dry-run
-python run_evospace.py membench --dry-run
+# Single experimental arm (any of the 13 arms)
+python run_evospace.py evolve \
+  --arm dynamic_hint --seed 42 --rounds 7 --max-edits 1 \
+  --locomo-data data/locomo10.json \
+  --test-json data/locomo_test_clean_split118.json \
+  --backbone-model Qwen/Qwen2.5-7B-Instruct \
+  --backbone-url http://127.0.0.1:18302/v1 \
+  --cache-dir cache/evospace_v2 \
+  --output-dir outputs/qwen25_7b/dynamic_hint/seed_42
 
-# Run one rollout, including both stages
-python run_evospace.py locomo --model qwen3.6-flash --seeds 20260903 \
-  --output-dir outputs/one-rollout
-
-# Run the four settings from the main tables
-python run_evospace.py locomo   --model qwen3.6-flash
-python run_evospace.py membench --model qwen3.6-flash
-python run_evospace.py locomo   --model gpt-5.1
-python run_evospace.py membench --model gpt-5.1
+# Resumable multi-seed Stage 1-3 orchestrator (Main Table, 2x2 & Component Ablations, Transfer)
+python run_evospace.py stages \
+  --stage all --backbone qwen25_7b \
+  --backbone-url http://127.0.0.1:18302/v1 \
+  --locomo-data data/locomo10.json \
+  --test-json data/locomo_test_clean_split118.json \
+  --longmemeval-data data/longmemeval/longmemeval_oracle.json \
+  --msc-data data/msc/msc_memgpt.json \
+  --embed-model BAAI/bge-base-en-v1.5 \
+  --output-dir outputs/acl2027_evospace
 ```
 
-The default encoder downloads on first use. Pass `--embed-model /path/to/encoder` for a local copy. Set `--concurrency` to control parallel API requests (default: 8).
+### 5. Zero-Shot Transfer (Cross-Backbone / LongMemEval-Oracle / MSC)
 
-The runner saves `manifest.json`, per-seed traces and `status.json` in `outputs/<benchmark>/<model>/`. Scores in JSON are fractions; the tables below multiply them by 100. Repeat the same command to reuse checkpoints. Choose a new `--output-dir` for an independent run.
+Evaluate a frozen memory-system configuration (`best_harness.json`) directly on another backbone or unseen benchmark with zero retraining and zero re-evolution:
 
-<a id="architecture"></a>
-## 🏗️ Architecture
+```bash
+# Cross-backbone zero-shot transfer (e.g., Qwen-evolved configuration deployed on Llama-3.1-8B)
+python run_evospace.py transfer \
+  --harness-from outputs/acl2027_evospace/qwen25_7b/dynamic_hint/seed_42/best_harness.json \
+  --target-dataset locomo_test \
+  --target-data data/locomo10.json \
+  --test-json data/locomo_test_clean_split118.json \
+  --backbone-model meta-llama/Llama-3.1-8B-Instruct \
+  --backbone-url http://127.0.0.1:18303/v1 \
+  --output-dir outputs/transfer/qwen_to_llama_seed42
 
-![EvoSpace framework: a shared diagnosis guides edit-space adaptation and harness evolution](assets/framework.png)
+# Cross-benchmark zero-shot transfer on LongMemEval-Oracle
+python run_evospace.py transfer \
+  --harness-from outputs/acl2027_evospace/qwen25_7b/dynamic_hint/seed_42/best_harness.json \
+  --target-dataset longmemeval_oracle \
+  --target-data data/longmemeval/longmemeval_oracle.json \
+  --backbone-model Qwen/Qwen2.5-7B-Instruct \
+  --backbone-url http://127.0.0.1:18302/v1 \
+  --output-dir outputs/transfer/longmemeval_oracle_qwen
+```
 
-The figure shows the general framework from the paper. This repository implements the **two-stage workflow** used for the main results. The transition to memory repair is scheduled at the stage boundary. The runner does not learn a separate policy for admitting new edit types each round.
+*(When MSC data is placed at `--msc-data`, `run_evospace.py stages --stage 3` automatically tracks its availability in `manifest.json` and `summary_transfer_table5.csv`.)*
 
-| Stage | What changes | What stays fixed |
-|:--|:--|:--|
-| **1. Harness configuration** | Retrieval views, fusion, context budget and category-specific answer instructions | Initial memories and answer model |
-| **2. Self-guided memory repair** | Source-backed additions visible only to their target questions | Selected retrieval configuration, prompts and answer model |
+---
 
-Stage 1 starts with BM25 retrieval (`k=5`) and a context budget of eight memories. Stage 2 selects zero-score questions, locates up to two source sessions per question and extracts evidence with dialogue IDs and verbatim spans. The locator and extractor receive no reference answers. Scoring, target selection and acceptance use benchmark feedback.
+## Repository Layout
 
-A repair is retained when it adds evidence, the aggregate score does not decrease, more target questions gain answer evidence in context than lose it, and the audit detects no newly scoped evidence on non-target questions.
+```text
+.
+├── run_evospace.py                   # Unified thin CLI entry (core commands + Stage 1-3)
+├── pyproject.toml                    # Package metadata (evospace v0.2.0)
+├── requirements.txt                  # Runtime dependencies
+├── evospace/
+│   ├── __init__.py                   # Public exports
+│   ├── multi_retriever.py            # Per-conversation MultiViewIndex (dense + BM25 + structured + RRF/MMR)
+│   ├── self_guided_targeting.py      # Label-free session catalog & source session locator for M2
+│   └── evospace_v2/
+│       ├── __init__.py
+│       ├── capabilities.py           # Symmetric 2+6 capability registry, validation, and 13 arm specs
+│       ├── data_splits.py            # Memory-R1 split118 & LongMemEval-Oracle zero-leakage loaders
+│       ├── evolver.py                # Exploit-Before-Expand loop, dual-set gate, frozen evaluator
+│       ├── harness_runner.py         # Isolated memory store, M1 consolidation/linking, M2 lookup, QA reader
+│       ├── llm_client.py             # OpenAI-compatible vLLM client, JSON mode, exact token/model ledger
+│       ├── scoring.py                # Memory-R1 aligned set-F1, NLTK BLEU-1, and LLM-as-a-Judge export
+│       └── trace_miner.py            # Single/pair evidence coverage attribution across M / R / U
+├── scripts/
+│   ├── run_evospace_acl.py           # Core CLI (preflight, smoke-gate, evolve, eval-frozen, transfer)
+│   └── run_stage123_acl2027.py       # Resumable multi-seed Stage 1-3 experiment & CSV summary orchestrator
+└── tests/
+    ├── test_evospace_v2.py           # 16 unit tests covering registry, isolation, gating, M1/M2/R1, 13 arms
+    ├── test_multi_retriever_metadata.py
+    ├── test_self_guided_targeting.py
+    └── test_semantic_search_concurrency.py
+```
 
-<details>
-<summary><b>Where to read the code</b></summary>
-
-| File | Responsibility |
-|:--|:--|
-| [run_evospace.py](run_evospace.py) | Load the benchmark, validate memories, select the rollout settings and aggregate scores |
-| [pipeline.py](evospace/pipeline.py) | Run the two stages and record decisions |
-| [evolution.py](evospace/evolution.py) · [diagnosis.py](evospace/diagnosis.py) | Evaluate configurations, diagnose errors and propose updates |
-| [multi_retriever.py](evospace/multi_retriever.py) | Combine keyword, semantic and structured retrieval; enforce question scope |
-| [self_guided_targeting.py](evospace/self_guided_targeting.py) · [extractor.py](evospace/extractor.py) | Locate source sessions and extract evidence |
-| [repair.py](evospace/repair.py) · [admission.py](evospace/admission.py) | Compare paired outcomes, audit visibility and accept or reject additions |
-
-</details>
+---
 
 <a id="results"></a>
-## 📊 Results
+## Results
 
-These are the paper's reported results. Evolution and scoring use the **same question pool**. The scores measure adaptation on that pool, not generalization to unseen questions.
+All evaluations follow the **strict zero-leakage `Memory-R1 split118` protocol** (`conv-26` Train / `conv-30` Val / `conv-41..50` 1,307-QA sealed Test, Cat 5 excluded) with **Memory-R1 aligned metrics** (`Token-F1`, `BLEU-1`, and `LLM-as-a-Judge`), reported as `mean ± SD` across 3 seeds (`42, 43, 44`) alongside `M2` escalation rate and inference token budget.
 
-### LoCoMo · Token-F1 and BLEU-1
+*Full multi-seed Stage 1–3 results updating upon completion.*
 
-| Method | Qwen3.6-Flash F1 | Qwen3.6-Flash BLEU-1 | GPT-5.1 F1 | GPT-5.1 BLEU-1 |
-|:--|--:|--:|--:|--:|
-| MemGPT | 31.02 | 41.94 | 38.31 | 36.40 |
-| Mem0 | 36.13 | 49.65 | 38.91 | 36.90 |
-| A-Mem | 30.35 | 42.13 | 38.27 | 36.50 |
-| EvolveMem | 59.40 | 56.70 | 57.47 | 53.60 |
-| **EvoSpace** | **65.13** | **61.00** | **65.19** | **61.10** |
+| Backbone | Method / Arm | Split Protocol | Token-F1 | BLEU-1 | LLM-as-a-Judge | M2 Escalation | Avg Infer Tokens |
+| :--- | :--- | :--- | :---: | :---: | :---: | :---: | :---: |
+| `Qwen/Qwen2.5-7B-Instruct` | `H_0` (Dense RAG baseline) | `split118` (1,307 QA) | *TBD* | *TBD* | *TBD* | 0.0% | *TBD* |
+| `Qwen/Qwen2.5-7B-Instruct` | `limited` (Fixed $\mathcal{E}_0$) | `split118` (1,307 QA) | *TBD* | *TBD* | *TBD* | 0.0% | *TBD* |
+| `Qwen/Qwen2.5-7B-Instruct` | `full` (Fixed $\mathcal{E}_{\text{full}}$) | `split118` (1,307 QA) | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* |
+| `Qwen/Qwen2.5-7B-Instruct` | `gepa_prompt_only` | `split118` (1,307 QA) | *TBD* | *TBD* | *TBD* | 0.0% | *TBD* |
+| `Qwen/Qwen2.5-7B-Instruct` | **`EvoSpace` (`dynamic_hint`)** | `split118` (1,307 QA) | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* |
+| `meta-llama/Llama-3.1-8B-Instruct` | `H_0` / `limited` / `full` / `gepa_prompt_only` | `split118` (1,307 QA) | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* |
+| `meta-llama/Llama-3.1-8B-Instruct` | **`EvoSpace` (`dynamic_hint`)** | `split118` (1,307 QA) | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* |
 
-### MemBench LowLevel-504 · Accuracy (%)
-
-| Backbone | Method | Recall | Reasoning | Robustness | Overall |
-|:--|:--|--:|--:|--:|--:|
-| Qwen3.6-Flash | RecentMem | 65.28 | 50.46 | 65.28 | 58.93 |
-| | MemGPT | 66.67 | 51.54 | 65.12 | 59.52 |
-| | MemBank | 79.63 | 54.48 | 67.13 | 65.28 |
-| | EvolveMem | 79.60 | 55.40 | 65.00 | 65.10 |
-| | **EvoSpace** | **86.60** | **76.70** | **77.50** | **79.80** |
-| GPT-5.1 | RecentMem | 47.22 | 20.37 | 48.15 | 36.11 |
-| | MemGPT | 87.50 | 45.37 | 62.96 | 62.43 |
-| | MemBank | 72.22 | 47.22 | 58.80 | 55.75 |
-| | EvolveMem | 86.11 | 54.17 | 59.72 | 64.88 |
-| | **EvoSpace** | **90.97** | **69.91** | **67.36** | **75.20** |
-
-<details>
-<summary><b>Evaluation settings and reproducibility</b></summary>
-
-| Backbone | LoCoMo seeds | MemBench seeds |
-|:--|:--|:--|
-| Qwen3.6-Flash | 20260903, 20260904, 20260905 | 20260906, 20260907, 20260908 |
-| GPT-5.1 | 20260915 | 20260915 |
-
-- Qwen scores average three rollouts. GPT-5.1 scores come from one rollout. The GPT-5.1 LoCoMo result is the retained second repair candidate.
-- The default comparison is a fresh evaluation of the unchanged memory in the same round. GPT-5.1 on MemBench compares with the previously retained result instead.
-- LoCoMo includes all five categories. The historical adversarial setting can present reference-derived answer choices. MemBench uses multiple-choice accuracy and isolates retrieval by sample. The historical verification step can omit option text.
-- The repository includes the method and preparation scripts. Provider responses, original memory snapshots and model weights are external inputs. Re-extraction and new API calls can yield different scores.
-
-</details>
-
-<a id="evolution"></a>
-## 🧬 Self-Evolution Trajectory
-
-![Evolution of LoCoMo F1 and MemBench accuracy for Qwen3.6-Flash and GPT-5.1](assets/trajectory.png)
-
-The paper aligns progress across eight plotted checkpoints. The largest jump on MemBench with Qwen comes when memory repair begins: accuracy rises from 65.21% to 78.44%. The final 79.76% appears as 79.80% in the main table after rounding to one decimal place.
-
-The code counts the two stages separately: up to eight configuration evaluations including the initial state, then a frozen-configuration evaluation and up to three repair rounds by default. Control evaluations can add QA passes. The plotted checkpoints are not a count of API passes.
-
-<a id="transfer"></a>
-## 🔄 Transfer
-
-The appendix reports how a learned configuration performs with another answer model or dataset. Rows identify the source configuration; columns identify the evaluation target.
-
-| MemBench configuration | Qwen3.6-Flash accuracy | GPT-5.1 accuracy |
-|:--|--:|--:|
-| Evolved with Qwen3.6-Flash | 79.80 | 69.25 |
-| Evolved with GPT-5.1 | 78.37 | 75.20 |
-
-| Qwen3.6-Flash configuration | LoCoMo F1 | MemBench accuracy |
-|:--|--:|--:|
-| Evolved on LoCoMo | 65.13 | 75.99 |
-| Evolved on MemBench | 42.86 | 79.80 |
-
-Cross-dataset runs used target-adapted memories. The tables report configuration transfer, not zero-shot transfer of the source memory store. The commands above cover the main experiments.
+---
 
 <a id="citation"></a>
-## 📝 Citation
+## Citation
 
 ```bibtex
 @misc{evospace2026,
-  title = {{EvoSpace}: Co-Evolving the Harness and Edit Space for Memory-Grounded Question Answering},
+  title = {{EvoSpace}: Co-Evolving Long-Term Memory Systems and Their Active Design Spaces},
   year  = {2026},
   note  = {Research code},
   url   = {https://github.com/zhugaofeng1027/Evospace}
 }
 ```
-
-### Acknowledgments
-
-We build on [EvolveMem](https://github.com/aiming-lab/SimpleMem/tree/main/EvolveMem) and thank the authors of [LoCoMo](https://github.com/snap-research/locomo) and [MemBench](https://github.com/import-myself/Membench) for releasing their benchmarks.

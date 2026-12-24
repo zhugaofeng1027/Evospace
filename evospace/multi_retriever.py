@@ -1,15 +1,11 @@
 """
 Multi-View Retriever --- BM25 + Semantic + Structured metadata retrieval.
 
-Implements the retrieval architecture proven in V8 evaluation (F1=54%):
+Implements multi-view retrieval over per-conversation isolated memories:
 - BM25 keyword search (rank_bm25)
 - Semantic similarity search (SentenceTransformer embeddings)
 - Structured metadata filtering (person/location/entity)
-- Adversarial entity-swap expansion
-- Configurable top-k per view with merge & dedup
-
-This module can work standalone (with raw memory dicts) or integrate
-with the MemoryStore/MemoryUnit system.
+- Configurable top-k per view with RRF / weighted fusion and optional MMR rerank
 """
 
 from __future__ import annotations
@@ -145,45 +141,6 @@ class RetrievalConfig:
     enable_answer_verification: bool = False
     verification_style: str = "strict"  # "strict" (force format) | "multi_candidate" (consider alternatives)
 
-    # ── Evolvable prompt-surface flags (adapter-specific) ──
-    # These gate alternative answer-prompt forms whose gold-vs-prediction
-    # surface forms are known to diverge from the default concise style.
-    # They are OFF in weak initial; the diagnosis LLM turns them on after
-    # observing matching failure patterns in raw_results.jsonl. Keeping
-    # them as flags (rather than hard-coded per-benchmark branches) keeps
-    # the adapter-layer honest to the self-evolving principle.
-    #
-    # LoCoMo Cat 5 (adversarial) two-option MCQ:
-    #   Pose "Not mentioned in the conversation" vs the dataset's
-    #   adversarial_answer and ask the LLM which the context supports.
-    #   Matches SimpleMem's official eval protocol.
-    locomo_cat5_mcq: bool = False
-    # LoCoMo Cat 1-4 format discipline:
-    #   Tighten per-category prompt to push prediction surface form onto
-    #   the gold surface form (named entity for Cat 1, year/date for Cat 2,
-    #   nuanced inferential phrase for Cat 3, verbatim context span for
-    #   Cat 4). Addresses "answer semantically right but F1 low" failures.
-    locomo_cat1_single_fact: bool = False
-    locomo_cat2_temporal_format: bool = False
-    locomo_cat3_inferential_nuanced: bool = False
-    locomo_cat4_verbatim_copy: bool = False
-
-    # ── Per-category answer model override ──
-    # Route answer generation (and verification) through a different LLM per
-    # category. Exploits the well-known reasoning-vs-literal-extraction
-    # tradeoff: heavy-reasoning models (e.g. gpt-5.1) win on inferential /
-    # MCQ / open-domain categories, but under-perform on simple-fact
-    # categories where verbose answers hurt token-F1. When None, use the
-    # engine's default llm_call. Per-category override can set this to
-    # route specific categories to a stronger reasoner while keeping the
-    # default on lighter tasks.
-    answer_model: str | None = None
-
-    # Deprecated compatibility field. Historical run configs may still
-    # contain it, but evolution and answer generation intentionally ignore it
-    # so a candidate config can never trigger a second answer-model call.
-    answer_model_ensemble: str | None = None
-
     # ── MMR (Maximal Marginal Relevance) diversity rerank ──
     # After fusion, rerank the top candidate pool to balance relevance with
     # content diversity. Addresses multi-hop / bridge-reasoning categories
@@ -233,8 +190,6 @@ class MultiViewIndex:
         self,
         memories: list[dict],
         embedder: Any = None,
-        *,
-        query_scoped_targeting: bool = False,
     ):
         """Build index from memory dicts.
 
@@ -245,8 +200,6 @@ class MultiViewIndex:
         self.memories = memories
         self.contents = [m.get("content", "") for m in memories]
         self.embedder = embedder
-        self.query_scoped_targeting = bool(query_scoped_targeting)
-        self._query_scope = threading.local()
         self._embedder_lock = threading.Lock()
         self._semantic_query_cache: dict[str, np.ndarray] = {}
 
@@ -288,22 +241,10 @@ class MultiViewIndex:
         # BM25 index
         self.bm25 = None
         self.bm25_corpus = [c.lower().split() for c in self.contents]
-        self._target_indices_by_qid: dict[str, list[int]] = defaultdict(list)
-        if self.query_scoped_targeting:
-            self._bm25_doc_indices = [
-                index for index, memory in enumerate(memories)
-                if not (memory.get("target_qids") or [])
-            ]
-            for index, memory in enumerate(memories):
-                for qid in memory.get("target_qids") or []:
-                    self._target_indices_by_qid[str(qid)].append(index)
-        else:
-            self._bm25_doc_indices = list(range(len(memories)))
-        bm25_corpus = [self.bm25_corpus[index] for index in self._bm25_doc_indices]
-        if bm25_corpus:
+        if self.bm25_corpus:
             try:
                 from rank_bm25 import BM25Okapi
-                self.bm25 = BM25Okapi(bm25_corpus)
+                self.bm25 = BM25Okapi(self.bm25_corpus)
                 logger.info("BM25 index built")
             except ImportError:
                 logger.warning("rank_bm25 not installed, BM25 search disabled")
@@ -357,19 +298,6 @@ class MultiViewIndex:
             len(self.topic_index), len(self.topic_token_index),
         )
 
-    def set_query_scope(self, qid: str | None) -> None:
-        """Bind targeted-memory visibility to the current worker thread."""
-        self._query_scope.qid = str(qid or "")
-
-    def _memory_visible(self, memory_index: int) -> bool:
-        if not self.query_scoped_targeting:
-            return True
-        target_qids = self.memories[memory_index].get("target_qids") or []
-        if not target_qids:
-            return True
-        current_qid = str(getattr(self._query_scope, "qid", "") or "")
-        return current_qid in {str(qid) for qid in target_qids}
-
     def semantic_search(self, query: str, top_k: int = 20) -> list[tuple[int, float]]:
         """Semantic similarity search. Returns (index, score) pairs."""
         if self.embeddings is None or self.embedder is None:
@@ -384,10 +312,6 @@ class MultiViewIndex:
                 )
                 self._semantic_query_cache[query] = qe
         scores = (self.embeddings @ qe.T).flatten()
-        if self.query_scoped_targeting:
-            for index in range(len(scores)):
-                if not self._memory_visible(index):
-                    scores[index] = -np.inf
         top_idx = np.argsort(-scores)[:top_k]
         return [(int(i), float(scores[i])) for i in top_idx if scores[i] > 0.05]
 
@@ -399,58 +323,11 @@ class MultiViewIndex:
         base_scores = self.bm25.get_scores(query_tokens)
         base_order = np.argsort(-base_scores)
         base_candidates = [
-            (memory_index, float(base_scores[corpus_index]))
+            (int(corpus_index), float(base_scores[corpus_index]))
             for corpus_index in base_order
-            for memory_index in [self._bm25_doc_indices[int(corpus_index)]]
             if base_scores[corpus_index] > 0
         ]
-        if not self.query_scoped_targeting:
-            return base_candidates[:top_k]
-        candidates = list(base_candidates)
-        if self.query_scoped_targeting:
-            current_qid = str(getattr(self._query_scope, "qid", "") or "")
-            for memory_index in self._target_indices_by_qid.get(current_qid, []):
-                score = self._score_target_bm25(memory_index, query_tokens)
-                if score > 0:
-                    candidates.append((memory_index, score))
-        base_rank = {
-            memory_index: rank
-            for rank, (memory_index, _) in enumerate(base_candidates)
-        }
-        candidates.sort(key=lambda item: (
-            -item[1],
-            base_rank.get(item[0], len(base_rank) + item[0]),
-        ))
-        return candidates[:top_k]
-
-    def _score_target_bm25(
-        self,
-        memory_index: int,
-        query_tokens: list[str],
-    ) -> float:
-        """Score one scoped document without changing base-corpus IDF."""
-        import math
-
-        tokens = self.bm25_corpus[memory_index]
-        frequencies = defaultdict(int)
-        for token in tokens:
-            frequencies[token] += 1
-        document_length = len(tokens)
-        corpus_size = max(1, int(self.bm25.corpus_size))
-        score = 0.0
-        for token in query_tokens:
-            frequency = frequencies.get(token, 0)
-            if not frequency:
-                continue
-            idf = self.bm25.idf.get(token)
-            if idf is None:
-                idf = math.log(corpus_size + 0.5) - math.log(0.5)
-            denominator = frequency + self.bm25.k1 * (
-                1.0 - self.bm25.b
-                + self.bm25.b * document_length / max(self.bm25.avgdl, 1e-9)
-            )
-            score += idf * frequency * (self.bm25.k1 + 1.0) / denominator
-        return float(score)
+        return base_candidates[:top_k]
 
     def structured_search(
         self,
@@ -485,9 +362,6 @@ class MultiViewIndex:
 
         if candidates is None:
             return []
-        candidates = {
-            index for index in candidates if self._memory_visible(index)
-        }
         return [(i, 1.0) for i in list(candidates)[:top_k]]
 
     def seed_entity_expand(
@@ -580,7 +454,7 @@ class MultiViewIndex:
         # LoCoMo (2-3 persons per sample, every memory mentions them).
         ranked = [
             (mid, sc) for mid, sc in scores.items()
-            if sc >= min_score and self._memory_visible(mid)
+            if sc >= min_score
         ]
         ranked.sort(key=lambda x: -x[1])
         return ranked[:top_k]
