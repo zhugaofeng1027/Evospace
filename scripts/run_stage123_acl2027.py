@@ -149,7 +149,13 @@ def _preextract_m0(
     import concurrent.futures
 
     h0 = default_h0()
-    pre_llm = LLMClient(base_url=backbone_url, model=backbone_model, seed=seed, ledger=UsageLedger())
+    pre_llm = LLMClient(
+        base_url=backbone_url,
+        model=backbone_model,
+        seed=seed,
+        timeout_s=600.0,
+        ledger=UsageLedger(),
+    )
     unique_convs = {}
     for b in bundles:
         for cid, conv in b.conversations.items():
@@ -159,14 +165,31 @@ def _preextract_m0(
     t0 = time.perf_counter()
     if len(unique_convs) > 12 and concurrency > 1:
         # Many small conversations (e.g., LongMemEval-Oracle 500 haystacks): parallelize across conversations
+        # Cap concurrency to avoid overloading vLLM decode throughput and hitting per-request timeouts.
+        outer_workers = min(int(concurrency), 24, len(unique_convs))
+
         def _do_one(item):
             cid, conv = item
             mems = store.get_memories(conv, h0, phase="m0_preextract", llm=pre_llm)
             return cid, len(mems)
 
-        with concurrent.futures.ThreadPoolExecutor(max_workers=min(concurrency, len(unique_convs))) as ex:
-            for cid, n_m in ex.map(_do_one, unique_convs.items()):
+        done_cnt = 0
+        total_cnt = len(unique_convs)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=outer_workers) as ex:
+            futs = [ex.submit(_do_one, it) for it in unique_convs.items()]
+            for fut in concurrent.futures.as_completed(futs):
+                cid, n_m = fut.result()
                 counts[cid] = n_m
+                done_cnt += 1
+                if done_cnt % 50 == 0 or done_cnt == total_cnt:
+                    logger.info(
+                        "[M0 pre-extract progress %s] %d/%d ready (mems=%d, elapsed=%.1fs)",
+                        backbone_model,
+                        done_cnt,
+                        total_cnt,
+                        sum(counts.values()),
+                        time.perf_counter() - t0,
+                    )
     else:
         for cid, conv in unique_convs.items():
             mems = store.get_memories(conv, h0, phase="m0_preextract", llm=pre_llm)
@@ -503,7 +526,13 @@ def _run_frozen_eval_job(
     logger.info("[RUN TRANSFER] %s (%s on %s, n=%d QA)...", arm_label, harness_source, backbone_key, len(test_b.qas))
     run_dir.mkdir(parents=True, exist_ok=True)
     _write_json(run_dir / "best_harness.json", harness.to_dict())
-    llm = LLMClient(base_url=backbone_url, model=backbone_model, seed=seed, ledger=UsageLedger())
+    llm = LLMClient(
+        base_url=backbone_url,
+        model=backbone_model,
+        seed=seed,
+        timeout_s=360.0,
+        ledger=UsageLedger(),
+    )
     store.llm = llm
     res = evaluate_frozen_harness(
         harness=harness,
@@ -1219,7 +1248,7 @@ def main() -> None:
                 backbone_model=bb_model,
                 embedder=embedder,
                 llm=base_llm,
-                concurrency=args.concurrency,
+                concurrency=1,
             )
             _preextract_m0(
                 bundles=[lme_b],
@@ -1227,7 +1256,7 @@ def main() -> None:
                 backbone_url=args.backbone_url,
                 backbone_model=bb_model,
                 seed=42,
-                concurrency=args.concurrency,
+                concurrency=min(args.concurrency, 24),
             )
             # Evaluate H_0 on LongMemEval-Oracle
             _run_frozen_eval_job(

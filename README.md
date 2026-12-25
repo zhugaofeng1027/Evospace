@@ -254,19 +254,51 @@ python run_evospace.py transfer \
 <a id="results"></a>
 ## Results
 
-All evaluations follow the **strict zero-leakage `Memory-R1 split118` protocol** (`conv-26` Train / `conv-30` Val / `conv-41..50` 1,307-QA sealed Test, Cat 5 excluded) with **Memory-R1 aligned metrics** (`Token-F1`, `BLEU-1`, and `LLM-as-a-Judge`), reported as `mean ± SD` across 3 seeds (`42, 43, 44`) alongside `M2` escalation rate and inference token budget.
+All evaluations follow the **strict zero-leakage `Memory-R1 split118` protocol** (`conv-26` Train / `conv-30` Val / `conv-41..50` 1,307-QA sealed Test, Cat 5 excluded) with **Memory-R1 aligned metrics** (`Token-F1` and `BLEU-1`; unified `LLM-as-a-Judge` batch evaluation pending on the 65 saved prediction files), reported as `mean ± SD` across 3 seeds (`42, 43, 44`) alongside `M2` escalation rate, average inference tokens, and rollback rate. All runs pass `pure_self_evolution_verified == True` with `0` memory re-extraction during evolution and test inference.
 
-*Full multi-seed Stage 1–3 results updating upon completion.*
+### 1. Main Results on LoCoMo `split118` (1,307 Sealed Test QA)
 
-| Backbone | Method / Arm | Split Protocol | Token-F1 | BLEU-1 | LLM-as-a-Judge | M2 Escalation | Avg Infer Tokens |
-| :--- | :--- | :--- | :---: | :---: | :---: | :---: | :---: |
-| `Qwen/Qwen2.5-7B-Instruct` | `H_0` (Dense RAG baseline) | `split118` (1,307 QA) | *TBD* | *TBD* | *TBD* | 0.0% | *TBD* |
-| `Qwen/Qwen2.5-7B-Instruct` | `limited` (Fixed $\mathcal{E}_0$) | `split118` (1,307 QA) | *TBD* | *TBD* | *TBD* | 0.0% | *TBD* |
-| `Qwen/Qwen2.5-7B-Instruct` | `full` (Fixed $\mathcal{E}_{\text{full}}$) | `split118` (1,307 QA) | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* |
-| `Qwen/Qwen2.5-7B-Instruct` | `gepa_prompt_only` | `split118` (1,307 QA) | *TBD* | *TBD* | *TBD* | 0.0% | *TBD* |
-| `Qwen/Qwen2.5-7B-Instruct` | **`EvoSpace` (`dynamic_hint`)** | `split118` (1,307 QA) | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* |
-| `meta-llama/Llama-3.1-8B-Instruct` | `H_0` / `limited` / `full` / `gepa_prompt_only` | `split118` (1,307 QA) | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* |
-| `meta-llama/Llama-3.1-8B-Instruct` | **`EvoSpace` (`dynamic_hint`)** | `split118` (1,307 QA) | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* |
+| Backbone | Method / Arm | Seeds | Token-F1 | BLEU-1 | M2 Escalation | Avg Infer Tokens | Rollback Rate |
+| :--- | :--- | :---: | :---: | :---: | :---: | ---: | :---: |
+| `Qwen/Qwen2.5-7B-Instruct` | `H_0` (Dense RAG baseline) | 1 | 31.33 | 24.57 | 0.0% | 598 | — |
+| `Qwen/Qwen2.5-7B-Instruct` | `full` (Fixed $\mathcal{E}_{\text{full}}$) | 3 | 35.41 ± 6.21 | 28.72 ± 6.33 | 0.0% | 609 | 80.95% |
+| `Qwen/Qwen2.5-7B-Instruct` | `gepa_prompt_only` | 3 | 38.47 ± 6.16 | 31.79 ± 6.22 | 0.0% | 605 | 85.71% |
+| `Qwen/Qwen2.5-7B-Instruct` | `limited` (Fixed $\mathcal{E}_0$) | 3 | 43.78 ± 0.41 | 37.37 ± 0.52 | 0.0% | 795 | 80.95% |
+| `Qwen/Qwen2.5-7B-Instruct` | **`EvoSpace` (`dynamic_hint`)** | 3 | **47.10 ± 0.67** | **40.15 ± 0.60** | 23.44 ± 3.82% | 4,436 | **42.86%** |
+| `Qwen/Qwen2.5-7B-Instruct` | `all_on` (Static upper bound) | 1 | 47.96 | 40.74 | 93.04% | 13,069 | — |
+| `meta-llama/Llama-3.1-8B-Instruct` | `H_0` (Dense RAG baseline) | 1 | 40.09 | 34.13 | 0.0% | 565 | — |
+| `meta-llama/Llama-3.1-8B-Instruct` | `all_on` (Static all-enabled) | 1 | 40.24 | 33.73 | 45.07% | 8,261 | — |
+| `meta-llama/Llama-3.1-8B-Instruct` | `full` (Fixed $\mathcal{E}_{\text{full}}$) | 3 | 40.65 ± 0.88 | 34.61 ± 0.68 | 4.67 ± 8.08% | 1,275 | 95.24% |
+| `meta-llama/Llama-3.1-8B-Instruct` | `gepa_prompt_only` | 3 | 41.13 ± 1.93 | 35.10 ± 1.68 | 0.0% | 612 | 95.24% |
+| `meta-llama/Llama-3.1-8B-Instruct` | **`EvoSpace` (`dynamic_hint`)** | 3 | **43.93 ± 1.54** | **37.27 ± 1.13** | 0.0% | 916 | **57.14%** |
+| `meta-llama/Llama-3.1-8B-Instruct` | `limited` (Fixed $\mathcal{E}_0$) | 3 | 45.14 ± 0.54 | 38.51 ± 0.41 | 0.0% | 1,050 | 66.67% |
+
+### 2. Design-Space &amp; Component Ablations (`Qwen/Qwen2.5-7B-Instruct`, 3 Seeds, 1,307 QA)
+
+| Study | Arm | Token-F1 | BLEU-1 | M2 Escalation | Avg Infer Tokens | Rollback Rate |
+| :--- | :--- | :---: | :---: | :---: | ---: | :---: |
+| **2×2 Edit-Space** | `full` | 35.41 ± 6.21 | 28.72 ± 6.33 | 0.0% | 609 | 80.95% |
+| | `scheduled_hint` | 35.53 ± 0.96 | 28.16 ± 0.89 | 0.0% | 1,156 | 66.67% |
+| | `scheduled_no_hint` | 39.09 ± 3.68 | 31.89 ± 3.76 | 0.0% | 1,074 | 71.43% |
+| | `limited` | 43.78 ± 0.41 | 37.37 ± 0.52 | 0.0% | 795 | 80.95% |
+| | `random` | 45.47 ± 1.15 | 38.61 ± 1.05 | 16.76 ± 14.69% | 3,674 | 52.38% |
+| | **`dynamic_no_hint`** | **47.24 ± 0.19** | **40.12 ± 0.15** | 20.91 ± 0.22% | 4,057 | **42.86%** |
+| | **`dynamic_hint`** | **47.10 ± 0.67** | **40.15 ± 0.60** | 23.44 ± 3.82% | 4,436 | **42.86%** |
+| **Component Ablation** | `wo_prompt` (w/o `P1, P2`) | 46.73 ± 0.40 (`-0.37`) | 39.80 ± 0.36 | 23.41% | 4,893 | 47.62% |
+| | `wo_retrieval` (w/o `R1, R2`) | 46.06 ± 0.90 (`-1.04`) | 39.21 ± 0.64 | 23.44% | 3,952 | 52.38% |
+| | `wo_mlookup` (w/o `M2`) | 44.40 ± 0.19 (`-2.70`) | 37.75 ± 0.25 | 0.0% | 1,119 | 61.90% |
+| | `wo_memory` (w/o `M1, M2`) | 44.39 ± 0.32 (`-2.71`) | 37.74 ± 0.38 | 0.0% | 1,202 | 52.38% |
+
+*(On `Llama-3.1-8B-Instruct`, `dynamic_no_hint` reaches `43.17 ± 0.27 F1 / 36.65 ± 0.24 B1`, rollback `76.19%`.)*
+
+### 3. Zero-Shot Transfer (Cross-Backbone &amp; LongMemEval-Oracle, Zero Re-Evolution)
+
+| Transfer Type | Benchmark (`n`) | Target Backbone | Configuration | Seeds | Token-F1 | BLEU-1 | M2 Escalation | Avg Infer Tokens |
+| :--- | :--- | :--- | :--- | :---: | :---: | :---: | :---: | ---: |
+| Cross-Backbone | LoCoMo `split118` (`1,307`) | `Llama-3.1-8B` | **`H_qwen → Llama`** | 3 | **44.89 ± 0.53** | **38.03 ± 0.49** | 4.38% | 2,385 |
+| Cross-Backbone | LoCoMo `split118` (`1,307`) | `Qwen2.5-7B` | **`H_llama → Qwen`** | 3 | **44.18 ± 0.65** | **37.48 ± 0.58** | 0.0% | 924 |
+| Cross-Benchmark | LongMemEval-Oracle (`500`) | `Qwen2.5-7B` | `H_0` → **`dynamic_hint`** | 1 | 34.81 → **46.68** (`+11.87`) | 28.03 → **42.00** (`+13.97`) | 56.2% | 5,999 |
+| Cross-Benchmark | LongMemEval-Oracle (`500`) | `Llama-3.1-8B` | `H_0` → **`dynamic_hint`** | 1 | 41.34 → **43.27** (`+1.93`) | 36.55 → **38.68** (`+2.13`) | 0.0% | 1,047 |
 
 ---
 
